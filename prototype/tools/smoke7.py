@@ -1,0 +1,25 @@
+import asyncio
+from playwright.async_api import async_playwright
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
+        pg = await b.new_page(viewport={"width": 1920, "height": 1080})
+        logs = []; pg.on("pageerror", lambda e: logs.append(f"PAGEERROR: {e}"))
+        await pg.goto("http://localhost:8765/index.html"); await pg.wait_for_timeout(500)
+        await pg.click("#power"); await pg.wait_for_timeout(400)
+        await pg.select_option("#preset", "Squashed pad"); await pg.wait_for_timeout(300)
+        cv = await pg.query_selector("canvas.compscr"); cb = await cv.bounding_box()
+        await pg.keyboard.down("a"); await pg.keyboard.down("g"); await pg.wait_for_timeout(1200)
+        dev = await pg.query_selector("#dev"); db = await dev.bounding_box()
+        print("device:", round(db["width"]), round(db["height"]))
+        await pg.screenshot(path="out/ui8.png", clip={"x": db["x"]-6, "y": db["y"]-6, "width": db["width"]+12, "height": db["height"]+12})
+        await pg.screenshot(path="out/ui8_mod.png", clip={"x": db["x"], "y": db["y"]+db["height"]*0.5, "width": db["width"], "height": db["height"]*0.42})
+        await pg.keyboard.up("a"); await pg.keyboard.up("g")
+        print("comp meters:", await pg.evaluate("JSON.stringify(window.zorpStatus.comp.map(b=>b.map(x=>Math.round(x))))"))
+        await pg.select_option("#preset", "Legato lead"); await pg.wait_for_timeout(200)
+        await pg.keyboard.down("a"); await pg.wait_for_timeout(200); await pg.keyboard.down("h"); await pg.wait_for_timeout(400)
+        print("voices legato:", await pg.evaluate("window.zorpStatus.voices"))
+        await pg.keyboard.up("h"); await pg.keyboard.up("a")
+        print("\n".join(logs))
+        await b.close()
+asyncio.run(main())

@@ -2,61 +2,14 @@
 #include "PluginEditor.h"
 
 using namespace juce;
-using APF = AudioParameterFloat;
-using APC = AudioParameterChoice;
-using APB = AudioParameterBool;
-using API = AudioParameterInt;
-
-// every parameter is a host parameter → Cakewalk automation lanes + its own MIDI learn.
-// Defaults = the prototype's "Sine bass" preset.
-AudioProcessorValueTreeState::ParameterLayout ZorpProcessor::createLayout() {
-    std::vector<std::unique_ptr<RangedAudioParameter>> p;
-    auto time = [](float lo, float hi) { NormalisableRange<float> r(lo, hi); r.setSkewForCentre(std::sqrt(lo * hi)); return r; };
-    auto hz = [](float lo, float hi) { NormalisableRange<float> r(lo, hi); r.setSkewForCentre(std::sqrt(lo * hi)); return r; };
-    // oscillator
-    p.push_back(std::make_unique<APF>(ParameterID{"shape", 1}, "Osc shape (sin-tri-saw-sqr-pulse)", 0.f, 1.f, 0.f));
-    p.push_back(std::make_unique<APF>(ParameterID{"oscLevel", 1}, "Osc level", 0.f, 1.f, 0.85f));
-    p.push_back(std::make_unique<API>(ParameterID{"oscOct", 1}, "Osc octave", -3, 3, -1));
-    p.push_back(std::make_unique<API>(ParameterID{"oscSemi", 1}, "Osc semitone", -12, 12, 0));
-    p.push_back(std::make_unique<APF>(ParameterID{"oscFine", 1}, "Osc fine (cents)", -100.f, 100.f, 0.f));
-    // sub
-    p.push_back(std::make_unique<APF>(ParameterID{"subLevel", 1}, "Sub level", 0.f, 1.f, 0.f));
-    p.push_back(std::make_unique<APC>(ParameterID{"subOct", 1}, "Sub octave", StringArray{"-1", "-2"}, 0));
-    p.push_back(std::make_unique<APF>(ParameterID{"subRound", 1}, "Sub round", 0.f, 1.f, 0.f));
-    // filter
-    p.push_back(std::make_unique<APB>(ParameterID{"filtOn", 1}, "Filter on", true));
-    p.push_back(std::make_unique<APC>(ParameterID{"filtType", 1}, "Filter type", StringArray{"SVF", "Ladder", "Diode", "MS-20"}, 1));
-    p.push_back(std::make_unique<APF>(ParameterID{"cutoff", 1}, "Cutoff (Hz)", hz(20.f, 20000.f), 2400.f));
-    p.push_back(std::make_unique<APF>(ParameterID{"res", 1}, "Resonance", 0.f, 1.f, 0.15f));
-    p.push_back(std::make_unique<APF>(ParameterID{"keyTrack", 1}, "Key tracking", 0.f, 1.f, 1.f));
-    p.push_back(std::make_unique<APF>(ParameterID{"drive", 1}, "Filter drive", 0.f, 1.f, 0.f));
-    // amp envelope
-    p.push_back(std::make_unique<APF>(ParameterID{"a", 1}, "Amp attack (s)", time(0.0025f, 8.f), 0.003f));
-    p.push_back(std::make_unique<APF>(ParameterID{"d", 1}, "Amp decay (s)", time(0.005f, 8.f), 0.4f));
-    p.push_back(std::make_unique<APF>(ParameterID{"s", 1}, "Amp sustain", 0.f, 1.f, 0.85f));
-    p.push_back(std::make_unique<APF>(ParameterID{"r", 1}, "Amp release (s)", time(0.008f, 8.f), 0.12f));
-    // env 2 → cutoff
-    p.push_back(std::make_unique<APF>(ParameterID{"e2a", 1}, "Env2 attack (s)", time(0.0025f, 8.f), 0.002f));
-    p.push_back(std::make_unique<APF>(ParameterID{"e2d", 1}, "Env2 decay (s)", time(0.005f, 8.f), 0.25f));
-    p.push_back(std::make_unique<APF>(ParameterID{"e2s", 1}, "Env2 sustain", 0.f, 1.f, 0.f));
-    p.push_back(std::make_unique<APF>(ParameterID{"e2r", 1}, "Env2 release (s)", time(0.008f, 8.f), 0.1f));
-    p.push_back(std::make_unique<APF>(ParameterID{"e2amt", 1}, "Env2 → cutoff", -1.f, 1.f, 0.2f));
-    // play style
-    p.push_back(std::make_unique<APC>(ParameterID{"mode", 1}, "Play mode", StringArray{"Poly", "Mono", "Legato"}, 1));
-    p.push_back(std::make_unique<API>(ParameterID{"voices", 1}, "Voices", 1, 8, 8));
-    p.push_back(std::make_unique<APF>(ParameterID{"glide", 1}, "Glide (s)", 0.f, 1.f, 0.035f));
-    p.push_back(std::make_unique<APF>(ParameterID{"velAmp", 1}, "Velocity → level", 0.f, 1.f, 0.25f));
-    p.push_back(std::make_unique<API>(ParameterID{"pbRange", 1}, "Pitch bend range", 0, 24, 2));
-    // guardrails + master
-    p.push_back(std::make_unique<APB>(ParameterID{"bassLock", 1}, "Bass Lock", true));
-    p.push_back(std::make_unique<APB>(ParameterID{"limiter", 1}, "Limiter", true));
-    p.push_back(std::make_unique<APF>(ParameterID{"master", 1}, "Master", 0.f, 1.f, 0.8f));
-    return {p.begin(), p.end()};
-}
 
 ZorpProcessor::ZorpProcessor()
-    : AudioProcessor(BusesProperties().withOutput("Output", AudioChannelSet::stereo(), true)),
-      apvts(*this, nullptr, "ZORP", createLayout()) {}
+    : AudioProcessor(BusesProperties().withOutput("Output", AudioChannelSet::stereo(), true)) {}
+
+ZorpProcessor::~ZorpProcessor() {
+    delete incoming.exchange(nullptr);
+    for (auto& t : trash) delete t.exchange(nullptr);
+}
 
 bool ZorpProcessor::isBusesLayoutSupported(const BusesLayout& l) const {
     const auto out = l.getMainOutputChannelSet();
@@ -66,51 +19,130 @@ bool ZorpProcessor::isBusesLayoutSupported(const BusesLayout& l) const {
 void ZorpProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     engine.prepare(sampleRate, std::max(1, samplesPerBlock));
     scratchR.assign(size_t(std::max(1, samplesPerBlock)), 0.f);
-    pullParams();
+    status.sr = sampleRate;
 }
 
-void ZorpProcessor::pullParams() {
-    auto f = [this](const char* id) { return apvts.getRawParameterValue(id)->load(); };
-    auto& P = engine.P;
-    P.shape = f("shape"); P.oscLevel = f("oscLevel"); P.oscOct = int(f("oscOct")); P.oscSemi = f("oscSemi"); P.oscFine = f("oscFine");
-    P.subLevel = f("subLevel"); P.subOct = int(f("subOct")) + 1; P.subRound = f("subRound");
-    P.filt.on = f("filtOn") > 0.5f; P.filt.type = zorp::FType(int(f("filtType"))); P.filt.cutoff = f("cutoff"); P.filt.res = f("res"); P.filt.key = f("keyTrack"); P.filt.drive = f("drive");
-    P.amp.a = f("a"); P.amp.d = f("d"); P.amp.s = f("s"); P.amp.r = f("r");
-    P.env2.a = f("e2a"); P.env2.d = f("e2d"); P.env2.s = f("e2s"); P.env2.r = f("e2r"); P.env2Amt = f("e2amt");
-    P.mode = zorp::PlayMode(int(f("mode"))); P.voices = int(f("voices")); P.glide = f("glide"); P.velAmp = f("velAmp"); P.pbRange = f("pbRange");
-    P.bassLock = f("bassLock") > 0.5f; P.limiter = f("limiter") > 0.5f; P.master = f("master");
+// ---------------------------------------------------------------- patch handover
+void ZorpProcessor::sweepTrash() { for (auto& t : trash) delete t.exchange(nullptr); }
+
+void ZorpProcessor::publishPatch(const std::string& json) {
+    bool ok = false; const zorp::JVal P = zorp::JVal::parse(json, &ok);
+    if (!ok || !P["osc1"].isObj()) return;
+    auto* np = new zorp::Params(); zorp::paramsFromPatch(P, *np);
+    sweepTrash();
+    delete incoming.exchange(np);   // a patch the audio thread never took is simply replaced
 }
 
+void ZorpProcessor::pushCmd(int type, int a, float v) {
+    int s1, n1, s2, n2; cmdFifo.prepareToWrite(1, s1, n1, s2, n2);
+    if (n1 + n2 == 0) return;
+    cmdBuf[size_t(n1 ? s1 : s2)] = {type, a, v}; cmdFifo.finishedWrite(1);
+}
+
+int ZorpProcessor::readMidiForUi(std::array<uint8_t, 3>* dst, int max) {
+    int s1, n1, s2, n2; midiFifo.prepareToRead(max, s1, n1, s2, n2);
+    for (int i = 0; i < n1; i++) dst[i] = midiBuf[size_t(s1 + i)];
+    for (int i = 0; i < n2; i++) dst[n1 + i] = midiBuf[size_t(s2 + i)];
+    midiFifo.finishedRead(n1 + n2); return n1 + n2;
+}
+
+// ---------------------------------------------------------------- audio
 void ZorpProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midi) {
     ScopedNoDenormals noDenormals;
-    pullParams();
+    const auto t0 = Time::getHighResolutionTicks();
+    if (auto* np = incoming.exchange(nullptr)) {
+        engine.P = *np;   // Params is plain data: copying it never allocates
+        for (auto& t : trash) { zorp::Params* e = nullptr; if (t.compare_exchange_strong(e, np)) { np = nullptr; break; } }
+        if (np) incoming.store(np);   // trash full (editor closed for a long time): hand it back, it is retried next block
+    }
+    // commands from the page (its keyboard, wheel, panic)
+    {
+        int s1, n1, s2, n2; cmdFifo.prepareToRead(cmdFifo.getNumReady(), s1, n1, s2, n2);
+        auto run = [this](const Cmd& c) {
+            if (c.type == cNoteOn) engine.noteOn(c.a, c.v); else if (c.type == cNoteOff) engine.noteOff(c.a);
+            else if (c.type == cMw) mwVal = c.v; else if (c.type == cPb) engine.pitchBend(c.v); else if (c.type == cPanic) engine.allOff();
+        };
+        for (int i = 0; i < n1; i++) run(cmdBuf[size_t(s1 + i)]);
+        for (int i = 0; i < n2; i++) run(cmdBuf[size_t(s2 + i)]);
+        cmdFifo.finishedRead(n1 + n2);
+    }
     const int n = buffer.getNumSamples();
     if (int(scratchR.size()) < n) scratchR.resize(size_t(n));
     float* L = buffer.getWritePointer(0);
     float* R = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : scratchR.data();
-    // split the block at each MIDI event so notes land on the right sample (in chunks of ≤ 128)
     int pos = 0;
-    auto renderTo = [&](int end) {
-        while (pos < end) { const int len = std::min(128, end - pos); engine.render(L + pos, R + pos, len); pos += len; }
-    };
+    auto renderTo = [&](int end) { while (pos < end) { const int len = std::min(128, end - pos); engine.render(L + pos, R + pos, len); pos += len; } };
+    const int wheel = mwCC.load();
     for (const auto meta : midi) {
         const auto m = meta.getMessage(); renderTo(std::clamp(meta.samplePosition, 0, n));
         if (m.isNoteOn()) engine.noteOn(m.getNoteNumber(), m.getFloatVelocity());
         else if (m.isNoteOff()) engine.noteOff(m.getNoteNumber());
         else if (m.isPitchWheel()) engine.pitchBend((m.getPitchWheelValue() - 8192) / 8192.f);
+        else if (m.isController() && m.getControllerNumber() == wheel) mwVal = m.getControllerValue() / 127.f;
         else if (m.isAllNotesOff() || m.isAllSoundOff()) engine.allOff();
+        // the page sees notes and CCs too (key lights, CC learn, CC-mapped knobs)
+        if (m.isNoteOnOrOff() || m.isController()) {
+            int s1, n1, s2, n2; midiFifo.prepareToWrite(1, s1, n1, s2, n2);
+            if (n1 + n2) { const uint8_t* r = m.getRawData(); midiBuf[size_t(n1 ? s1 : s2)] = {r[0], r[1], uint8_t(m.getRawDataSize() > 2 ? r[2] : 0)}; midiFifo.finishedWrite(1); }
+        }
     }
     renderTo(n);
     for (int c = 2; c < buffer.getNumChannels(); c++) buffer.clear(c, 0, n);
+    // status for the page
+    float pk = 0; for (int i = 0; i < n; i++) pk = std::max(pk, std::max(std::abs(L[i]), std::abs(R[i])));
+    status.peak = std::max(pk, status.peak.load());   // the editor takes it (and zeroes it) at ~30 Hz
+    status.voices = engine.activeVoices(); status.gr = engine.limiterGain();
+    const double took = Time::highResolutionTicksToSeconds(Time::getHighResolutionTicks() - t0), avail = n / std::max(1.0, getSampleRate());
+    status.load = float(status.load * 0.9 + 0.1 * (took / std::max(1e-9, avail)));
+}
+
+// ---------------------------------------------------------------- page messages
+void ZorpProcessor::handleUiMessage(const var& m) {
+    const String type = m["type"].toString();
+    if (type == "params") {
+        const std::string js = JSON::toString(m["params"], true).toStdString();
+        { const ScopedLock sl(stateLock); patchJson = js; }
+        publishPatch(js);
+    } else if (type == "cards") { const ScopedLock sl(stateLock); cardsJson = JSON::toString(m["cards"], true).toStdString(); }
+    else if (type == "ccmap") { const ScopedLock sl(stateLock); ccMapJson = JSON::toString(m["map"], true).toStdString(); }
+    else if (type == "mwcc") mwCC = jlimit(0, 127, int(m["cc"]));
+    else if (type == "noteOn") pushCmd(cNoteOn, int(m["note"]), float(double(m["vel"])) / 127.f);
+    else if (type == "noteOff") pushCmd(cNoteOff, int(m["note"]), 0);
+    else if (type == "mw") pushCmd(cMw, 0, float(double(m["v"])));
+    else if (type == "pb") pushCmd(cPb, 0, float(double(m["v"])));
+    else if (type == "panic") pushCmd(cPanic, 0, 0);
+    // 'sample', 'resetRun': arrive with the sampler / playhead port
+}
+
+var ZorpProcessor::stateForUi() {
+    const ScopedLock sl(stateLock);
+    auto* o = new DynamicObject();
+    o->setProperty("sr", status.sr.load());
+    o->setProperty("params", patchJson.empty() ? var() : JSON::parse(String(patchJson)));
+    o->setProperty("cards", JSON::parse(String(cardsJson)));
+    return var(o);
+}
+
+// ---------------------------------------------------------------- state (the patch tree, as JSON)
+void ZorpProcessor::getStateInformation(MemoryBlock& destData) {
+    const ScopedLock sl(stateLock);
+    const std::string s = "{\"zorp\":18,\"params\":" + (patchJson.empty() ? std::string("null") : patchJson) + ",\"cards\":" + cardsJson +
+                          ",\"mwcc\":" + std::to_string(mwCC.load()) + ",\"ccmap\":" + ccMapJson + "}";
+    destData.replaceAll(s.data(), s.size());
+}
+void ZorpProcessor::setStateInformation(const void* data, int sizeInBytes) {
+    bool ok = false; const zorp::JVal st = zorp::JVal::parse(std::string(static_cast<const char*>(data), size_t(sizeInBytes)), &ok);
+    if (!ok || !st.isObj()) return;   // (milestone-1 XML states are ignored: the patch starts fresh)
+    {
+        const ScopedLock sl(stateLock);
+        patchJson = st["params"].isObj() ? st["params"].dump() : std::string();
+        cardsJson = st["cards"].isObj() ? st["cards"].dump() : "{}";
+        ccMapJson = st["ccmap"].isObj() ? st["ccmap"].dump() : "{}";
+    }
+    if (st["mwcc"].isNum()) mwCC = std::clamp(st["mwcc"].i(1), 0, 127);
+    if (!patchJson.empty()) publishPatch(patchJson);
+    stateVersion++;
 }
 
 AudioProcessorEditor* ZorpProcessor::createEditor() { return new ZorpEditor(*this); }
-
-void ZorpProcessor::getStateInformation(MemoryBlock& destData) {
-    if (auto xml = apvts.copyState().createXml()) copyXmlToBinary(*xml, destData);
-}
-void ZorpProcessor::setStateInformation(const void* data, int sizeInBytes) {
-    if (auto xml = getXmlFromBinary(data, sizeInBytes)) if (xml->hasTagName(apvts.state.getType())) apvts.replaceState(ValueTree::fromXml(*xml));
-}
-
 AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new ZorpProcessor(); }

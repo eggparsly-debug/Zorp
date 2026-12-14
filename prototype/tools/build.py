@@ -22,3 +22,20 @@ os.makedirs(os.path.join(root, "dist"), exist_ok=True)
 out = os.path.join(root, "dist", "index.html")
 open(out, "w").write(html)
 print(out, round(len(html) / 1e6, 2), "MB")
+
+# plugin copy: pure ASCII (some web views ignore <meta charset> on pages served from memory)
+import re
+def _js(m):
+    o = ord(m.group(0))
+    if o > 0xFFFF:
+        o -= 0x10000; return '\\u%04x\\u%04x' % (0xD800 + (o >> 10), 0xDC00 + (o & 0x3FF))
+    return '\\u%04x' % o
+def _css(m): return '\\%06x' % ord(m.group(0))
+def _html(m): return '&#x%x;' % ord(m.group(0))
+NA = re.compile(r'[^\x00-\x7f]')
+parts = re.split(r'(<script[^>]*>.*?</script>|<style[^>]*>.*?</style>)', html, flags=re.S)
+asc = ''.join(NA.sub(_js, p) if p.startswith('<script') else NA.sub(_css, p) if p.startswith('<style') else NA.sub(_html, p) for p in parts)
+assert all(ord(c) < 128 for c in asc)
+out2 = os.path.join(root, "dist", "zorp_plugin.html")
+open(out2, "w").write(asc)
+print(out2, round(len(asc) / 1e6, 2), "MB (ascii)")

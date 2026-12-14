@@ -22,7 +22,9 @@ juce_add_plugin(Zorp
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+    NEEDS_WEB_BROWSER TRUE
+    NEEDS_WEBVIEW2 TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES Instrument Synth)
 
@@ -32,12 +34,17 @@ target_sources(Zorp PRIVATE
 
 target_include_directories(Zorp PRIVATE Source)
 
+# the editor is the prototype page itself (built by prototype/tools/build.py)
+juce_add_binary_data(ZorpWeb SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../prototype/zorp_plugin.html)
+set_target_properties(ZorpWeb PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
+
 target_compile_definitions(Zorp PUBLIC
-    JUCE_WEB_BROWSER=0
+    JUCE_WEB_BROWSER=1
+    JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
 target_link_libraries(Zorp
-    PRIVATE juce::juce_audio_utils
+    PRIVATE ZorpWeb juce::juce_audio_utils juce::juce_gui_extra
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)

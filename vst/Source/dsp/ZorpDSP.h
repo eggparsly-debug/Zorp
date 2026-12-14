@@ -12,6 +12,7 @@
 #include <array>
 #include <algorithm>
 #include <cstdint>
+#include "ZJson.h"
 
 namespace zorp {
 
@@ -303,11 +304,38 @@ public:
             outL[i] = l; outR[i] = l;
         }
     }
+    float limiterGain() const { return gCur; }
     int activeVoices() const { int c = 0; for (auto& v : voices) c += v.active; return c; }
 private:
     Cards cards; std::array<Voice, 8> voices; std::vector<int> held; std::vector<float> mix, laL;
     float sr = 44100; int maxN = 512, age = 0, laW = 0, gHold = 0; float lastPitch = -1, pb = 0, dcx = 0, dcy = 0, gCur = 1, gEnd = 1, gStep = 0;
     Voice& freeVoice() { for (auto& v : voices) if (!v.active) return v; Voice* o = &voices[0]; for (auto& v : voices) if (v.age < o->age) o = &v; return *o; }
 };
+
+// ---------------------------------------------------------------- the page's patch tree → this engine's parameters
+// (interim: the parts the C++ engine already has; the rest of the tree is kept and ignored until it is ported)
+inline void paramsFromPatch(const JVal& P, Params& o) {
+    const JVal& O = P["osc1"]; const bool on = O["on"].truthy(true);
+    o.shape = std::clamp(O["ph"]["offset"].f(0), 0.f, 1.f); o.oscLevel = on ? O["level"].f(0.8f) : 0.f;
+    o.oscOct = O["oct"].i(0); o.oscSemi = O["semi"].f(0); o.oscFine = O["fine"].f(0);
+    const JVal& S = P["sub"]; o.subLevel = S["on"].truthy() ? S["level"].f(0.5f) : 0.f; o.subOct = std::clamp(S["oct"].i(1), 1, 2); o.subRound = S["round"].f(0);
+    o.filt.on = false;
+    for (int j = 1; j <= 6; j++) {
+        const JVal& F = P[("f" + std::to_string(j)).c_str()]; if (!F["on"].truthy()) continue;
+        const std::string t = F["type"].str("svf"); FType ft;
+        if (t == "svf") ft = FType::SVF; else if (t == "ladder") ft = FType::Ladder; else if (t == "diode") ft = FType::Diode; else if (t == "ms20") ft = FType::MS20; else continue;
+        o.filt.on = true; o.filt.type = ft; o.filt.cutoff = F["cutoff"].f(2000); o.filt.res = F["res"].f(0.2f); o.filt.key = F["key"].f(0); o.filt.drive = F["drive"].f(0);
+        o.env2Amt = 0;
+        for (auto& m : P["mods"].a) if (m["src"].str() == "env2" && m["path"].str() == "f" + std::to_string(j) + ".cutoff") o.env2Amt += m["amt"].f(0) * 2.5f;   // knob-space units → octaves/4 (log 20‥20k ≈ 10 oct)
+        break;
+    }
+    auto env = [](const JVal& E, EnvParams& e) { e.dl = E["dl"].f(0); e.a = E["a"].f(0.005f); e.h = E["h"].f(0); e.d = E["d"].f(0.4f); e.s = E["s"].f(0.8f); e.r = E["r"].f(0.35f); e.ac = E["ac"].f(0); e.dc = E["dc"].f(-4); e.rc = E["rc"].f(-4); };
+    env(P["env"], o.amp); env(P["env2"], o.env2);
+    const JVal& Pl = P["play"]; const std::string md = Pl["mode"].str("poly");
+    o.mode = md == "mono" ? PlayMode::Mono : md == "legato" ? PlayMode::Legato : PlayMode::Poly;
+    o.voices = std::clamp(Pl["voices"].i(8), 1, 8); o.glide = Pl["glide"].f(0); o.velAmp = Pl["velAmp"].f(0.4f);
+    o.master = P["master"].f(0.8f); o.pbRange = P["pbRange"].f(2);
+    o.limiter = P["guard"]["limiter"].truthy(true); o.bassLock = P["guard"]["basslock"].truthy();
+}
 
 } // namespace zorp

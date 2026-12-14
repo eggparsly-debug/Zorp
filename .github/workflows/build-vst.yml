@@ -2,7 +2,7 @@ name: Build Zorp VST3
 
 on:
   push:
-    paths: ['vst/**', '.github/workflows/build-vst.yml']
+    paths: ['vst/**', 'prototype/zorp_plugin.html', '.github/workflows/build-vst.yml']
   workflow_dispatch:
 
 jobs:
@@ -16,8 +16,14 @@ jobs:
           cmake -S vst/tests -B build-tests
           cmake --build build-tests --config Release
           ./build-tests/Release/render_test.exe
+      - name: WebView2 SDK (static loader for the editor)
+        shell: pwsh
+        run: nuget install Microsoft.Web.WebView2 -Version 1.0.1901.177 -OutputDirectory "$env:RUNNER_TEMP\wv2"
       - name: Configure
-        run: cmake -S vst -B build -A x64
+        shell: pwsh
+        run: |
+          $wv = ($env:RUNNER_TEMP -replace '\\','/') + '/wv2'
+          cmake -S vst -B build -A x64 "-DJUCE_WEBVIEW2_PACKAGE_LOCATION=$wv"
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Upload VST3

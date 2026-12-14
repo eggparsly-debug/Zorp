@@ -1,0 +1,32 @@
+name: Build Zorp VST3
+
+on:
+  push:
+    paths: ['vst/**', '.github/workflows/build-vst.yml']
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: DSP tests (MSVC)
+        shell: pwsh
+        run: |
+          cmake -S vst/tests -B build-tests
+          cmake --build build-tests --config Release
+          ./build-tests/Release/render_test.exe
+      - name: Configure
+        run: cmake -S vst -B build -G "Visual Studio 17 2022" -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Upload VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zorp-VST3-Windows
+          path: build/Zorp_artefacts/Release/VST3/Zorp.vst3
+      - name: Upload standalone
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zorp-Standalone-Windows
+          path: build/Zorp_artefacts/Release/Standalone/Zorp.exe

@@ -17,7 +17,10 @@ Guardrails sit under everything, so you can mess around freely.
 - `prototype/src/ui.html` — the UI. `prototype/tools/build.py` inlines both into one page.
 - `prototype/tools/` — the engine test suites (`node tools/test_engine.js` etc.) and the UI smoke test.
 
-## VST3 port: not started
+## VST3 port: in progress (see `vst/README.md`)
+Milestone 1 is done: the core voice path (shape oscillator, sub, analog filters, envelopes, play modes, guardrails) builds as a VST3. GitHub Actions builds a Windows `Zorp.vst3` on every push.
+
+### Original plan
 Plan, in order:
 1. **Host shell.** Make a JUCE (or iPlug2) VST3 project: stereo out, MIDI in, Windows build for Cakewalk.
 2. **Port the engine.** `engine.js` → C++ class by class (ZTable, ZGlide, filters, ZDist, FX, ZorpProcessor). The engine is plain DSP with no browser APIs, so this is a straight translation. Keep the node tests as reference renders and compare the C++ output against them.

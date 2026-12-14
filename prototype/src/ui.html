@@ -947,10 +947,10 @@ function noisePanel() {
   soBtn(h, N);
   syncers.push(() => s.classList.toggle('off', !N().on));
   const r = el('div', 'kr dim'); s.appendChild(r);
-  knob(r, { label: 'level', path: 'noise.level', min: 0, max: 1, def: 0.5, get: () => N().level, set: v => N().level = v, fmt: fmt.pct });
-  knob(r, { label: 'tone', path: 'noise.tone', min: -1, max: 1, def: 0, get: () => N().tone, set: v => N().tone = v, fmt: v => Math.abs(v) < 0.02 ? 'flat' : v < 0 ? 'dark ' + Math.round(-v * 100) : 'thin ' + Math.round(v * 100) });
-  knob(r, { label: 'key trk', path: 'noise.track', min: 0, max: 1, def: 0, get: () => N().track || 0, set: v => N().track = v, fmt: fmt.pct }).title = 'the tone follows the notes you play (100% = one octave per octave)';
-  knob(r, { label: 'width', path: 'noise.width', min: 0, max: 1, def: 0.5, get: () => N().width, set: v => N().width = v, fmt: fmt.pct });
+  knob(r, { small: true, label: 'level', path: 'noise.level', min: 0, max: 1, def: 0.5, get: () => N().level, set: v => N().level = v, fmt: fmt.pct });
+  knob(r, { small: true, label: 'tone', path: 'noise.tone', min: -1, max: 1, def: 0, get: () => N().tone, set: v => N().tone = v, fmt: v => Math.abs(v) < 0.02 ? 'flat' : v < 0 ? 'dark ' + Math.round(-v * 100) : 'thin ' + Math.round(v * 100) });
+  knob(r, { small: true, label: 'key trk', path: 'noise.track', min: 0, max: 1, def: 0, get: () => N().track || 0, set: v => N().track = v, fmt: fmt.pct }).title = 'the tone follows the notes you play (100% = one octave per octave)';
+  knob(r, { small: true, label: 'width', path: 'noise.width', min: 0, max: 1, def: 0.5, get: () => N().width, set: v => N().width = v, fmt: fmt.pct });
 }
 /* ---- modulation panel ---- */
 let modCanvas = null;
@@ -1183,7 +1183,7 @@ async function setupMidi() {
     const m = await navigator.requestMIDIAccess();
     const hook = () => {
       const names = [];
-      for (const inp of m.inputs.values()) { names.push(inp.name); inp.onmidimessage = ev => { const [s, d1, d2] = ev.data, t = s & 0xf0; if (t === 0x90 && d2 > 0) { if (midiListen) midiScaleNote(d1); else noteOn(d1, d2); } else if (t === 0x80 || (t === 0x90 && d2 === 0)) { if (!midiListen) noteOff(d1); } else if (t === 0xB0 && ccIn(d1, d2)) { } else if (t === 0xB0 && d1 === (P.mwCC ?? 1)) { mwVal = d2 / 127; if (node) node.port.postMessage({ type: 'mw', v: mwVal }); } else if (t === 0xE0) { const v = (((d2 << 7) | d1) - 8192) / 8192; if (node) node.port.postMessage({ type: 'pb', v: Math.max(-1, Math.min(1, v)) }); } }; }
+      for (const inp of m.inputs.values()) { names.push(inp.name); inp.onmidimessage = ev => { const [s, d1, d2] = ev.data, t = s & 0xf0; if (t === 0x90 && d2 > 0) { if (midiListen) midiScaleNote(d1); else noteOn(d1, d2); } else if (t === 0x80 || (t === 0x90 && d2 === 0)) { if (!midiListen) noteOff(d1); } else if (t === 0xB0 && d1 === mwCC) { mwVal = d2 / 127; if (mwLearn) { mwLearn = false; } } else if (t === 0xB0 && mwLearn) { setMwCC(d1); } else if (t === 0xB0 && ccIn(d1, d2)) { } else if (false) { if (node) node.port.postMessage({ type: 'mw', v: mwVal }); } else if (t === 0xE0) { const v = (((d2 << 7) | d1) - 8192) / 8192; if (node) node.port.postMessage({ type: 'pb', v: Math.max(-1, Math.min(1, v)) }); } }; }
       midiName = names.length ? 'MIDI ' + names[0].slice(0, 18) : '';
     };
     hook(); m.onstatechange = hook;
@@ -1465,7 +1465,9 @@ function openMenu(items, x, y, opt = {}) {
 }
 const inputRow = (label, val, onEnter, w = 90) => {
   const r = el('div', 'mrow', `<span>${label}</span>`), i = el('input', 'minput'); i.value = val; i.style.width = w + 'px';
-  i.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { onEnter(i.value); changed(); closeMenus(); } });
+  let done = false; const commit = () => { if (done || i.value === String(val)) return; done = true; onEnter(i.value); changed(); };
+  i.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { commit(); closeMenus(); } });
+  i.addEventListener('blur', commit);   // clicking away keeps what was typed
   r.appendChild(i); setTimeout(() => i.focus(), 0); return r;
 };
 const SRCLIST = ['env1', 'env2', 'env3', 'lfo1', 'lfo2', 'lfo3', 'm1', 'm2', 'm3', 'm4', 'vel', 'key', 'mw', 'pb'];
@@ -1576,7 +1578,9 @@ function openSourceMenu(src, x, y) {
     items.push({ el: inputRow('max %', Math.round((M.max ?? 1) * 100), v => M.max = Math.min(1, Math.max(0, (+v || 0) / 100)), 60) });
     items.push({ label: 'Reset macro', act: () => Object.assign(M, { v: 0, min: 0, max: 1 }) });
   } else if (src === 'mw') {
-    items.push({ el: inputRow('MIDI CC #', P.mwCC ?? 1, v => P.mwCC = Math.min(127, Math.max(0, parseInt(v) || 1)), 60) });
+    items.push({ label: 'MIDI CC: ' + mwCC + (CCNAMES[mwCC] ? ' (' + CCNAMES[mwCC] + ')' : ''), sub: [1, 2, 7, 11, 74].map(c => ({ label: 'CC ' + c + ' — ' + CCNAMES[c], check: mwCC === c, hint: ccMap[c] ? 'replaces ' + pathLabel(ccMap[c]) : '', act: () => setMwCC(c) })).concat([{ sep: 1 }, { label: 'Learn: move the control…', act: () => { mwLearn = true; toast('move the wheel, fader or knob you want as the mod wheel…', 2500); } }]) });
+    items.push({ el: inputRow('or type CC #', mwCC, v => setMwCC(parseInt(v)), 50) });
+    items.push({ el: el('div', 'mhint2', 'one CC drives one thing: the mod wheel has its own CC, kept in this browser like your learned knobs') });
     items.push({ label: 'Smoothing', sub: [[0.005, 'tight'], [0.03, 'normal'], [0.12, 'smooth'], [0.4, 'very smooth']].map(([v, l]) => ({ label: l, check: Math.abs((P.mwSmooth ?? 0.03) - v) < 1e-4, act: () => P.mwSmooth = v })) });
   } else if (src === 'vel') {
     items.push({ label: 'Velocity curve', sub: [[0.8, 'soft (easy to hit hard)'], [0, 'linear'], [-0.8, 'hard (need to hit hard)']].map(([v, l]) => ({ label: l, check: (P.velCurve || 0) === v, act: () => P.velCurve = v })) });
@@ -2755,7 +2759,7 @@ function openPatchMenu(x, y) {
   { sep: 1 },
   { label: 'Copy patch as text', act: () => { setTimeout(() => patchTextMenu(x, y, patchJSON()), 0); } },
   { label: 'Paste patch text…', act: () => { setTimeout(() => patchTextMenu(x, y, ''), 0); } },
-  { sep: 1 }, { label: 'MIDI CC map…', sub: [{ label: 'Soft takeover (no jumps)', check: ccTake.on, act: () => { ccTake.on = !ccTake.on; saveCC(); } }, { sep: 1 }].concat(Object.keys(ccMap).length ? Object.keys(ccMap).map(c => ({ label: 'CC ' + c + ' → ' + pathLabel(ccMap[c]), hint: '✕', act: () => { delete ccMap[c]; saveCC(); } })) : [{ label: 'no CCs learned — right-click a knob', off: true }]) },
+  { sep: 1 }, { label: 'MIDI CC map…', sub: [{ label: 'Soft takeover (no jumps)', check: ccTake.on, act: () => { ccTake.on = !ccTake.on; saveCC(); } }, { sep: 1 }, { label: 'CC ' + mwCC + ' → mod wheel', off: true }].concat(Object.keys(ccMap).length ? Object.keys(ccMap).map(c => ({ label: 'CC ' + c + ' → ' + pathLabel(ccMap[c]), hint: '✕', act: () => { delete ccMap[c]; saveCC(); } })) : [{ label: 'no CCs learned — right-click a knob', off: true }]) },
   { sep: 1 }, { el: el('div', 'mhint2', 'a patch file carries every setting plus any custom shape cards it uses · section locks are respected when loading') }], x, y);
 }
 /* ---- panels: copy · paste · swap · init (added to every right-click menu inside a panel) ---- */
@@ -3248,10 +3252,20 @@ function hookTimeline(cv, key) {
 // MIDI CC learn: any knob with a path can follow a controller CC (kept in this browser, not in the patch)
 // soft takeover: after the knob was moved some other way, the fader does nothing until it passes the knob's value — no jumps
 let ccMap = {}, ccLearn = null, ccTake = { on: true }; const ccSt = {};
+// the mod wheel's CC: a controller setting (global, not per patch), sharing the one-destination-per-CC rule with learned knobs
+let mwCC = 1, mwLearn = false; try { mwCC = +localStorage.getItem('zorp.mwcc') || 1; } catch (e) { }
+const CCNAMES = { 1: 'mod wheel', 2: 'breath', 7: 'volume fader', 11: 'expression', 74: 'brightness' };
+function setMwCC(c) {
+  if (!(c >= 0 && c <= 127)) return toast('CC must be 0–127');
+  mwLearn = false; mwCC = c; const was = ccMap[c]; if (was) { delete ccMap[c]; saveCC(); }
+  try { localStorage.setItem('zorp.mwcc', String(c)); } catch (e) { }
+  toast(`mod wheel ← CC ${c}${CCNAMES[c] ? ' (' + CCNAMES[c] + ')' : ''}${was ? ' · ' + pathLabel(was) + ' released it' : ''}`, 2200);
+}
 try { ccMap = JSON.parse(localStorage.getItem('zorp.cc') || '{}'); Object.assign(ccTake, JSON.parse(localStorage.getItem('zorp.cctake') || '{}')); } catch (e) { }
 const saveCC = () => { try { localStorage.setItem('zorp.cc', JSON.stringify(ccMap)); localStorage.setItem('zorp.cctake', JSON.stringify(ccTake)); } catch (e) { } };
 const ccOf = path => { for (const c in ccMap) if (ccMap[c] === path) return +c; return null; };
 function ccIn(cc, val) {
+  if (ccLearn && cc === mwCC) { toast(`CC ${cc} is the mod wheel — move another control, or change the wheel's CC in its menu`, 2600); return true; }
   if (ccLearn) { for (const c in ccMap) if (ccMap[c] === ccLearn) delete ccMap[c]; ccMap[cc] = ccLearn; ccSt[cc] = { picked: false, last: -1, set: -1 }; saveCC(); toast(`CC ${cc} → ${pathLabel(ccLearn)}${cc === 7 ? ' (CC 7 is only this knob in Zorp — not volume)' : ''}`, 2400); ccLearn = null; return true; }
   const path = ccMap[cc]; if (!path) return false;
   const sp = MODSPEC[path], pp = path.split('.'); if (!sp) return true;

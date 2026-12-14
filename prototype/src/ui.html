@@ -426,6 +426,7 @@ canvas.scr.phtgt{outline:2px dashed #a796ff;outline-offset:-2px;box-shadow:0 0 1
 
 .rvia{width:auto;max-width:78px;min-width:0;font-size:9.5px;padding:1px 2px;height:18px}
 .rbot{flex-wrap:wrap;min-width:0}.rmid{overflow:hidden}.ramt{position:relative;z-index:1}
+.cctag{font:800 8.5px var(--mono);color:#ffd84a;margin-left:4px;text-decoration:none;opacity:.85}
 </style>
 </head>
 <body>
@@ -562,7 +563,7 @@ const PRESETS = {
 let P = initParams(), focus = 'osc1', modSel = 'env1', mwVal = 0;
 const view = { osc1: 'wave', osc2: 'wave', pure: 'wave' };
 const SRC = { env1: ['ENV 1', 'AMP', '#b6ff4a'], env2: ['ENV 2', '', '#62e3ff'], env3: ['ENV 3', '', '#3da5ff'], lfo1: ['LFO 1', '', '#b39dff'], lfo2: ['LFO 2', '', '#ff86d6'], lfo3: ['LFO 3', '', '#ffa64d'], m1: ['MACRO 1', '', '#ffe14d'], m2: ['MACRO 2', '', '#ffe14d'], m3: ['MACRO 3', '', '#ffe14d'], m4: ['MACRO 4', '', '#ffe14d'], vel: ['VEL', 'velocity', '#e6e6e6'], key: ['KEY', 'key track', '#e6e6e6'], mw: ['MW', 'mod wheel', '#e6e6e6'], pb: ['PB', 'pitch wheel', '#e6e6e6'] };
-const srcName = s => s[0] === 'm' && s !== 'mw' ? (P.macros[+s[1] - 1].name || SRC[s][0]) : SRC[s][0];
+const srcName = s => s === 'mw' ? SRC.mw[0] + ' · CC' + mwCC : s[0] === 'm' ? (P.macros[+s[1] - 1].name || SRC[s][0]) : SRC[s][0];
 const lib = {};
 for (const s of ZORP_SAMPLES) lib[s.id] = { name: s.name, credit: s.credit, b64: s.b64, status: 'raw' };
 let ctx = null, node = null, engineKind = '', status = { pos: { osc1: [], osc2: [], pure: [] }, phx: {}, env: [], live: {}, lfoPh: {}, menv: {} }, userCount = 0;
@@ -971,6 +972,7 @@ function modPanel() {
   for (const s of ['vel', 'key', 'mw', 'pb']) {
     const b = el('div', 'chip', `<span class="grip">⠿</span>${SRC[s][0]}`); b.title = SRC[s][1] + ' — drag onto a knob · right-click for options'; b.dataset.src = s;
     b.addEventListener('pointerdown', e => startModDrag(s, e)); chips.appendChild(b);
+    if (s === 'mw') { const u = el('u', 'cctag'); b.appendChild(u); syncers.push(() => { const t = 'CC' + mwCC; if (u.textContent !== t) u.textContent = t; b.title = 'Mod wheel on CC ' + mwCC + ' — drag onto a knob · right-click to change the CC'; }); }
   }
   const main = el('div', 'modmain'); p.appendChild(main);
   const head = el('div', 'ph-row'); main.appendChild(head);
@@ -1183,7 +1185,7 @@ async function setupMidi() {
     const m = await navigator.requestMIDIAccess();
     const hook = () => {
       const names = [];
-      for (const inp of m.inputs.values()) { names.push(inp.name); inp.onmidimessage = ev => { const [s, d1, d2] = ev.data, t = s & 0xf0; if (t === 0x90 && d2 > 0) { if (midiListen) midiScaleNote(d1); else noteOn(d1, d2); } else if (t === 0x80 || (t === 0x90 && d2 === 0)) { if (!midiListen) noteOff(d1); } else if (t === 0xB0 && d1 === mwCC) { mwVal = d2 / 127; if (mwLearn) { mwLearn = false; } } else if (t === 0xB0 && mwLearn) { setMwCC(d1); } else if (t === 0xB0 && ccIn(d1, d2)) { } else if (false) { if (node) node.port.postMessage({ type: 'mw', v: mwVal }); } else if (t === 0xE0) { const v = (((d2 << 7) | d1) - 8192) / 8192; if (node) node.port.postMessage({ type: 'pb', v: Math.max(-1, Math.min(1, v)) }); } }; }
+      for (const inp of m.inputs.values()) { names.push(inp.name); inp.onmidimessage = ev => { const [s, d1, d2] = ev.data, t = s & 0xf0; if (t === 0x90 && d2 > 0) { if (midiListen) midiScaleNote(d1); else noteOn(d1, d2); } else if (t === 0x80 || (t === 0x90 && d2 === 0)) { if (!midiListen) noteOff(d1); } else if (t === 0xB0 && d1 === mwCC) { mwLearn = false; mwVal = d2 / 127; if (node) node.port.postMessage({ type: 'mw', v: mwVal }); } else if (t === 0xB0 && mwLearn) { setMwCC(d1); } else if (t === 0xB0) { ccIn(d1, d2); } else if (t === 0xE0) { const v = (((d2 << 7) | d1) - 8192) / 8192; if (node) node.port.postMessage({ type: 'pb', v: Math.max(-1, Math.min(1, v)) }); } }; }
       midiName = names.length ? 'MIDI ' + names[0].slice(0, 18) : '';
     };
     hook(); m.onstatechange = hook;
@@ -3259,6 +3261,7 @@ function setMwCC(c) {
   if (!(c >= 0 && c <= 127)) return toast('CC must be 0–127');
   mwLearn = false; mwCC = c; const was = ccMap[c]; if (was) { delete ccMap[c]; saveCC(); }
   try { localStorage.setItem('zorp.mwcc', String(c)); } catch (e) { }
+  refresh(); if (page === 'mods') mrCells();
   toast(`mod wheel ← CC ${c}${CCNAMES[c] ? ' (' + CCNAMES[c] + ')' : ''}${was ? ' · ' + pathLabel(was) + ' released it' : ''}`, 2200);
 }
 try { ccMap = JSON.parse(localStorage.getItem('zorp.cc') || '{}'); Object.assign(ccTake, JSON.parse(localStorage.getItem('zorp.cctake') || '{}')); } catch (e) { }

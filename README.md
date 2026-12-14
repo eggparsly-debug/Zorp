@@ -12,7 +12,7 @@ A guardrailed synth/sampler built to fill the gaps Vital leaves:
 Guardrails sit under everything, so you can mess around freely.
 
 ## Status
-- `prototype/zorp.html` — the finished browser prototype (proto 18.6). Open it in Chrome and play it with a MIDI keyboard.
+- `prototype/zorp.html` — the finished browser prototype (proto 18.7). Open it in Chrome and play it with a MIDI keyboard.
 - `prototype/src/engine.js` — all DSP. It runs both in an AudioWorklet and offline (node).
 - `prototype/src/ui.html` — the UI. `prototype/tools/build.py` inlines both into one page.
 - `prototype/tools/` — the engine test suites (`node tools/test_engine.js` etc.) and the UI smoke test.

@@ -11,6 +11,8 @@ WebBrowserComponent::Options ZorpEditor::makeOptions(ZorpEditor& self) {
         .withResourceProvider([&self](const String& url) { return self.serve(url); })
         .withEventListener("zorp", [&self](const var& m) {
             if (m["type"].toString() == "hello") { self.pageReady = true; self.sendState(); return; }
+            if (m["type"].toString() == "savePatch") { self.savePatch(m["name"].toString(), m["text"].toString()); return; }
+            if (m["type"].toString() == "size") { self.setChassis(double(m["w"]), double(m["h"])); return; }
             self.proc.handleUiMessage(m);
         });
 #if JUCE_WINDOWS
@@ -26,8 +28,7 @@ WebBrowserComponent::Options ZorpEditor::makeOptions(ZorpEditor& self) {
 ZorpEditor::ZorpEditor(ZorpProcessor& p) : AudioProcessorEditor(&p), proc(p), web(makeOptions(*this)) {
     addAndMakeVisible(web);
     setResizable(true, true);
-    setResizeLimits(760, 520, 3200, 2200);
-    setSize(1280, 860);
+    setChassis(1400, 1077);   // the chassis' natural size (the page confirms it once it loads)
     seenState = proc.stateVersion.load();
     web.goToURL(WebBrowserComponent::getResourceProviderRoot());
     proc.editorOpen = true;
@@ -85,6 +86,33 @@ void ZorpEditor::timerCallback() {
       st->setProperty("lfoPh", var(lp)); st->setProperty("menv", var(me)); }
     { Array<var> sn; for (int i = 0; i < S.nAct; i++) sn.add(arr(S.snd[i], S.nsnd[i])); st->setProperty("snd", var(sn)); }
     web.emitEventIfBrowserIsVisible("status", var(st));
+}
+
+void ZorpEditor::savePatch(const String& name, const String& text) {
+    const auto dir = File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Zorp patches");
+    dir.createDirectory();
+    chooser = std::make_unique<FileChooser>("Save Zorp patch", dir.getChildFile(File::createLegalFileName(name)), "*.zorp");
+    chooser->launchAsync(FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting, [text](const FileChooser& fc) {
+        auto f = fc.getResult(); if (f == File()) return;
+        if (!f.hasFileExtension("zorp")) f = f.withFileExtension("zorp");
+        f.replaceWithText(text);
+    });
+}
+
+// the window is exactly the chassis: same aspect ratio at any size, so there's never dead space around it
+void ZorpEditor::setChassis(double w, double h) {
+    if (!(w > 100 && h > 100)) return;
+    const double ar = w / h; if (std::abs(ar - aspect) < 1e-4 && getWidth() > 0) return;
+    aspect = ar;
+    getConstrainer()->setFixedAspectRatio(ar);
+    setResizeLimits(int(560 * ar), 560, int(2400 * ar), 2400);
+    int tw = getWidth();
+    if (tw <= 0) {   // first open: as big as fits comfortably on the screen, at most natural size
+        auto area = Desktop::getInstance().getDisplays().getPrimaryDisplay() ? Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea : Rectangle<int>(0, 0, 1600, 1000);
+        const double sc = std::min({1.0, area.getWidth() * 0.9 / w, area.getHeight() * 0.85 / h});
+        tw = int(std::round(w * sc));
+    }
+    setSize(tw, int(std::round(tw / ar)));
 }
 
 void ZorpEditor::paint(Graphics& g) { g.fillAll(Colour(0xff15171a)); }

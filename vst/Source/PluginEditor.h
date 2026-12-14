@@ -14,6 +14,10 @@ public:
 private:
     void timerCallback() override;
     void sendState();
+    void setChassis(double w, double h);
+    void savePatch(const juce::String& name, const juce::String& text);
+    std::unique_ptr<juce::FileChooser> chooser;
+    double aspect = 0;
     static juce::WebBrowserComponent::Options makeOptions(ZorpEditor& self);
     std::optional<juce::WebBrowserComponent::Resource> serve(const juce::String& url);
 

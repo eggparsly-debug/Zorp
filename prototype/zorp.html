@@ -18,6 +18,8 @@ body{background:radial-gradient(ellipse at 50% 30%,#2a2d32,#121315 70%);font:15p
 
 /* ---------- chassis ---------- */
 .stage{padding:18px}
+/* inside the plugin the window is exactly the chassis: no stage padding, no rounded corners, no scrollbars */
+body.inhost{overflow:hidden;background:#15171a;justify-content:flex-start}body.inhost .stage{padding:0}body.inhost .dev{border-radius:0}
 .dev{width:1400px;transform-origin:top left;border-radius:16px;padding:9px 10px 10px;position:relative;
   background:
     repeating-linear-gradient(90deg,rgba(255,255,255,.06) 0 1px,rgba(0,0,0,.035) 1px 2px,rgba(255,255,255,0) 2px 4px),
@@ -3616,8 +3618,10 @@ function zHostInit() {
     if (P.pure.on) ensureSample(P.pure.sample);
   });
   $('#power').classList.add('live'); $('#power').title = 'running in your DAW';
+  document.body.classList.add('inhost');
   $('#foot').style.display = 'none'; { const g = document.querySelector('.sizegrip'); if (g) g.style.display = 'none'; } document.body.style.overflow = 'hidden'; fit();
   be.emitEvent('zorp', { type: 'hello' });
+  be.emitEvent('zorp', { type: 'size', w: DEVW, h: $('#dev').offsetHeight });   // the window takes the chassis' exact shape
 }
 setInterval(() => {
   if (!ctx) return;
@@ -5236,6 +5240,7 @@ const patchName = () => ($('#preset').value && $('#preset').value !== 'Init' ? $
 let dlNs = null; try { if (window.claude && window.claude.use) window.claude.use('downloads').then(n => { dlNs = n; }).catch(() => { }); } catch (e) { }
 async function exportPatch() {
   const txt = patchJSON(), name = patchName() + '.zorp';
+  if (ZHOST) { node.port.postMessage({ type: 'savePatch', name, text: txt }); return; }   // in the DAW: a real save dialog
   if (dlNs) { try { await dlNs.save({ filename: name, data: txt }); toast('patch saved as ' + name, 2000); } catch (e) { toast('save cancelled — FILE → Copy patch as text works too', 2400); } return; }
   if (window.top !== window) return patchTextMenu(innerWidth / 2 - 160, 120, txt);   // embedded without a save permission: hand over the text instead
   try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'application/json' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500); toast('patch saved as ' + name, 2000); }
@@ -5854,7 +5859,7 @@ let userScale = null; try { const v = parseFloat(localStorage.getItem('zorp.scal
 const SCALE_MIN = 0.45, SCALE_MAX = 3;
 function autoScale() {
   const dev = $('#dev'), W = screen.width || innerWidth, H = screen.height || innerHeight, aspect = DEVW / dev.offsetHeight;
-  if (ZHOST) return Math.max(0.4, Math.min((innerWidth - 10) / DEVW, (innerHeight - 10) / dev.offsetHeight, 3));   // in the DAW the window size is the zoom
+  if (ZHOST) return Math.max(0.2, Math.min(innerWidth / DEVW, innerHeight / dev.offsetHeight, 4));   // in the DAW the window is the chassis: its size is the zoom
   return Math.max(0.55, Math.min(Math.sqrt(0.36 * W * H * aspect) / DEVW, (innerWidth - 36) / DEVW, 2.6));
 }
 function setUserScale(v) { userScale = v == null ? null : Math.max(SCALE_MIN, Math.min(SCALE_MAX, v)); try { userScale == null ? localStorage.removeItem('zorp.scale') : localStorage.setItem('zorp.scale', userScale.toFixed(3)); } catch (e) {} fit(); }

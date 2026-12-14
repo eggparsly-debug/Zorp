@@ -1574,12 +1574,13 @@ function zLoopFn(t, a) {
 function zFormantMod(t, a, f) {
   if (!a) return 1;
   if (t === 'round') { f[0] *= 1 - 0.06 * a; f[1] *= 1 - 0.28 * a; f[2] *= 1 - 0.14 * a; f[3] *= 1 - 0.07 * a; }          // lip rounding lengthens the tract: ü, ö
-  else if (t === 'rhotic') { const tg = Math.max(f[1] * 1.12, 1600); f[2] += (tg - f[2]) * a; f[1] *= 1 - 0.06 * a; f[3] *= 1 - 0.08 * a; }   // r-colouring drops F3 toward F2
+  else if (t === 'rhotic') { const tg = Math.max(f[1] + 250, 1550); f[2] += (tg - f[2]) * a; f[1] = f[1] + (Math.min(f[1], 1350) - f[1]) * a * 0.5; f[3] *= 1 - 0.12 * a; }   // r-colouring: F3 drops right onto F2 (the American ɚ)   // r-colouring drops F3 toward F2
   else if (t === 'pharyng') { f[0] = Math.min(1100, f[0] * (1 + 0.38 * a)); f[1] *= 1 - 0.24 * a; }   // tongue root pulled back: F1 up, F2 down
-  else if (t === 'nasal') return 1 + 1.6 * a;                                                      // nasal coupling damps F1
+  else if (t === 'nasal') { f[0] *= 1 + 0.12 * a; f[1] *= 1 - 0.05 * a; return 1 + 1.8 * a; }                                                      // nasal coupling damps F1
   else if (t === 'breath') return 1 + 1.2 * a;                                                     // open glottis widens F1
   return 1;
 }
+var ZLADC = 6;
 var ZFTYPES = { svf: 'analog', ladder: 'analog', diode: 'analog', ms20: 'analog', odd: 'harm', even: 'harm', nth: 'harm', comb: 'harm', tilt: 'harm', spread: 'harm', formant: 'formant' };
 class ZFilter {
   constructor() {
@@ -1588,7 +1589,7 @@ class ZFilter {
     this.ap = new Float32Array(48);          // allpass states (spread)
     this.ri = 1e-6; this.ro = 1e-6; this.g0 = -1; this.type = '';
     this.vow = { f: [0, 0, 0, 0], g: [0, 0, 0, 0] };
-    this.s2 = new Float32Array(32); this.bq = new Float32Array(16); this.age = 0; this.rs = 12345; this.fol = 0; this.dr = 0; this.drT = 0; this.drN = 0; this.fmPh = 0; this.jit = new Float32Array(8); this.ck = 0; this.ckJ = 1; this.ckN = 1; this.lastMul = 1;
+    this.s2 = new Float32Array(32); this.bq = new Float32Array(16); this.age = 0; this.rs = 12345; this.fol = 0; this.dr = 0; this.drT = 0; this.drN = 0; this.fmPh = 0; this.jit = new Float32Array(8); this.ck = 0; this.ckJ = 1; this.ckN = 1; this.fOut = 0; this.lastMul = 1;
   }
   reset() { this.s.fill(0); this.s2.fill(0); this.bq.fill(0); this.ap.fill(0); if (this.ring) this.ring.fill(0); this.ri = 1e-6; this.ro = 1e-6; this.g0 = -1; this.age = 0; this.fol = 0; this.dr = 0; this.fmPh = 0; this.jit.fill(0); this.lastMul = 1; }
   rnd() { this.rs = (this.rs * 1664525 + 1013904223) >>> 0; return this.rs / 4294967296; }
@@ -1677,7 +1678,7 @@ class ZFilter {
     const w0 = w[0] * (1 - mir) + w[2] * mir, w1 = w[1], w2 = w[2] * (1 - mir) + w[0] * mir, w3 = w[3];
     const sat = x => x / (1 + Math.abs(x) * 0.25);
     if (F.type === 'svf' || F.type === 'ms20') {
-      const ms = F.type === 'ms20', k = ms ? 2 - res * 2.05 : 2 - res * 1.98;
+      const ms = F.type === 'ms20', hiT = 1 - 0.45 * Math.min(1, Math.max(0, Math.log2(fc / 5000) / 2)), rr = res * hiT, k = ms ? 2 - rr * 2.05 : 2 - rr * 1.98;   // guardrail: resonance tapers above ~5 kHz (no piercing whistle)
       const oc = loop ? ({ rect: 1 + 0.55 * wa, crush: 1 + 0.45 * wa, asym: 1 + 0.3 * wa }[wt] || 1) : 1;   // the SVF loses some body when its loop is reshaped: make it back up
       let a1 = 1 / (1 + g0 * (g0 + k)), a2 = g0 * a1, a3 = g0 * a2;
       for (let c = 0; c < 2; c++) {
@@ -1696,8 +1697,13 @@ class ZFilter {
         s[o] = ic1; s[o + 1] = ic2; s[o + 6] = dc;
       }
     } else {
-      const diode = F.type === 'diode', kq = res * (diode ? 3.3 : 3.9), comp = 1 + kq * 0.45;
+      // guardrail: the ladder's feedback arrives one sample late, which makes it ring harder (and self-oscillate) as the cutoff rises —
+      // the feedback is scaled back with the cutoff, and above ~5 kHz the resonance is tapered so it can't whistle like tinnitus
+      const fr = Math.min(0.45, fc / ZSR), hiT = 1 - 0.5 * Math.min(1, Math.max(0, Math.log2(fc / 5000) / 2)), diode = F.type === 'diode', kq = res * (diode ? 3.3 : 3.9) * hiT / (1 + ZLADC * fr), comp = 1 + kq * 0.45;
       const fb = diode ? (x) => Math.tanh(x + 0.15) - Math.tanh(0.15) : (x) => Math.tanh(x);
+      // guardrail (bass clarity): the resonance feedback eats the passband — give the low end back in full up to res 0.5,
+      // then less and less, so high resonance keeps the classic thinning
+      const lpK = (1 + kq * (1 - 0.45 * Math.max(0, (res - 0.5) / 0.5))) / 0.9 / (comp * 1.1);
       let G = g0 / (1 + g0);
       for (let c = 0; c < 2; c++) {
         const X = c ? R : L, o = c * 16; let s1 = s[o], s2 = s[o + 1], s3 = s[o + 2], s4 = s[o + 3], y4p = s[o + 4], dc = s[o + 6];
@@ -1710,7 +1716,7 @@ class ZFilter {
           v = (y2 - s3) * G; const y3 = v + s3; s3 = y3 + v;
           v = (y3 - s4) * G; const y4 = v + s4; s4 = y4 + v; y4p = y4;
           const lp = diode ? y3 : y4, bp = 4 * y2 - 8 * y3 + 4 * y4, hp = u - 4 * y1 + 6 * y2 - 4 * y3 + y4;
-          X[i] = (w0 * lp + w1 * bp * 0.7 + w2 * hp + w3 * (lp + hp)) * comp / (drive > 0 ? Math.min(dg, 1 + drive * 1.5) : 1) * 1.1;
+          X[i] = (w0 * lp * lpK + w1 * bp * 0.7 + w2 * hp + w3 * (lp * lpK + hp)) * comp / (drive > 0 ? Math.min(dg, 1 + drive * 1.5) : 1) * 1.1;
         }
         s[o] = s1; s[o + 1] = s2; s[o + 2] = s3; s[o + 3] = s4; s[o + 4] = y4p; s[o + 6] = dc;
       }
@@ -1772,53 +1778,71 @@ class ZFilter {
       this.w = (this.w + 1) & (RN - 1);
     }
   }
+  // formant filter: a Klatt-style CASCADE of resonators (the speech-synthesis structure). Unlike a parallel band-pass bank, a
+  // cascade keeps the formants' natural relative levels, so front vowels keep their bright F2/F3 and the vowel modifiers are audible.
+  // Nasal = a real nasal pole-zero pair; rhotic pulls F3 down onto F2; F5 adds presence.
   formant(F, L, R, n, f0, wt, wa) {
     let vf = F.vf ?? 0.3, vo = F.vo ?? 0.5;
-    if (wt === 'follow') vo = Math.min(1, vo + wa * 0.7 * this.fol);                          // mouth opens as it gets louder
+    if (wt === 'follow') vo = Math.min(1, vo + wa * 0.7 * this.fol);
     if (wt === 'drift') { vf = Math.min(1, Math.max(0, vf + wa * 0.22 * this.dr)); vo = Math.min(1, Math.max(0, vo + wa * 0.15 * Math.sin(this.dr * 2.3))); }
-    const v = zVowel(vf, vo, this.vow), size = Math.pow(2, (F.size || 0) * 0.5), wid = Math.pow(2, ((F.res ?? 0.5) - 0.5) * -2), s = this.s;
-    const ff = ZFilter.ff; for (let j = 0; j < 4; j++) ff[j] = v.f[j] * size;
+    const v = zVowel(vf, vo, this.vow), size = Math.pow(2, (F.size || 0) * 0.5), wid = Math.pow(2, ((F.res ?? 0.5) - 0.5) * -2), s = this.s, s2 = this.s2;
+    const ff = ZFilter.ff; for (let j = 0; j < 4; j++) ff[j] = v.f[j] * size; ff[4] = 4300 * size;
     const bw1 = zFormantMod(wt, wa, ff);
     if (wt === 'jitter' && wa) { const J = this.jit; for (let j = 0; j < 4; j++) { J[j + 4] += ((this.rnd() * 2 - 1) - J[j + 4]) * 0.08; J[j] += (J[j + 4] - J[j]) * 0.15; ff[j] *= 1 + J[j] * wa * 0.07; } }
-    const co = ZFilter.co;
-    for (let j = 0; j < 4; j++) {
-      let f = ff[j]; if (j === 0) f = Math.max(f, f0 * 1.1);     // F1 never below the fundamental
-      f = Math.min(0.45 * ZSR, f);
-      const bw = Math.sqrt((ZVOWEL_BW[j] * wid * (j === 0 ? bw1 : 1)) ** 2 + (0.5 * f0) ** 2); // widen with pitch: no whistling on high notes
-      const g = Math.tan(Math.PI * f / ZSR), k = bw / f, a1 = 1 / (1 + g * (g + k)), q = j * 5;
-      co[q] = a1; co[q + 1] = g * a1; co[q + 2] = g * g * a1; co[q + 3] = k; co[q + 4] = v.g[j] * (wt === 'nasal' && j === 0 ? 1 - 0.35 * wa : 1);
+    const co = ZFilter.co, BW = [70, 95, 140, 200, 260], T = 1 / ZSR;
+    for (let j = 0; j < 5; j++) {
+      let f = ff[j]; if (j === 0) f = Math.max(f, f0 * 1.1);
+      f = Math.min(0.42 * ZSR, Math.max(60, f));
+      let bw = BW[j] * wid * (j === 0 ? bw1 : 1); bw = Math.sqrt(bw * bw + (0.35 * f0) ** 2);   // widen with pitch: no whistling on high notes
+      const C = -Math.exp(-TWO_PI * bw * T), B = 2 * Math.exp(-Math.PI * bw * T) * Math.cos(TWO_PI * f * T), A = 1 - B - C;
+      co[j * 3] = A; co[j * 3 + 1] = B; co[j * 3 + 2] = C;
     }
-    // nasal: an extra nasal resonance (~260 Hz) plus an anti-formant notch near F1 (French / Portuguese nasal vowels)
-    const nas = wt === 'nasal' ? wa : 0, nz = Math.min(1100, Math.max(450, ff[0] * 1.3));
-    const ngP = Math.tan(Math.PI * 260 / ZSR), nkP = 110 / 260, na1 = 1 / (1 + ngP * (ngP + nkP));
-    const ngZ = Math.tan(Math.PI * nz / ZSR), nkZ = 0.35, za1 = 1 / (1 + ngZ * (ngZ + nkZ));
-    // breath: aspiration noise shaped by the vowel, voiced part tilted darker; at full it's a whisper
+    // nasal pole-zero pair (Klatt): pole fixed ~270 Hz, zero slides up with the amount (equal = no effect); F1 widens, F2 dims a little
+    const nas = wt === 'nasal' ? wa : 0;
+    let nA = 1, nB = 0, nC = 0, zA = 1, zB = 0, zC = 0;
+    if (nas) {
+      const fp = 270, fz = 270 + 260 * nas, bp = 90, bz = 90;
+      nC = -Math.exp(-TWO_PI * bp * T); nB = 2 * Math.exp(-Math.PI * bp * T) * Math.cos(TWO_PI * fp * T); nA = 1 - nB - nC;
+      const C2 = -Math.exp(-TWO_PI * bz * T), B2 = 2 * Math.exp(-Math.PI * bz * T) * Math.cos(TWO_PI * fz * T), A2 = 1 - B2 - C2;
+      zA = 1 / A2; zB = -B2 / A2; zC = -C2 / A2;
+    }
+    // guardrail: level-match every vowel — the cascade's power for a saw-like input at this pitch (harmonics 1/k) is
+    // worked out from its own response, and the output is scaled to match the input's
+    let pin = 0, pout = 0; const hz0 = Math.max(30, f0), kMax = Math.min(80, Math.floor(9000 / hz0));
+    for (let k = 1; k <= kMax; k++) {
+      const w = TWO_PI * hz0 * k * T, c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2w = Math.sin(2 * w); let h = 1;
+      for (let j = 0; j < 5; j++) { const A = co[j * 3], B = co[j * 3 + 1], C = co[j * 3 + 2], re = 1 - B * c1 - C * c2, im = B * s1 + C * s2w; h *= A / Math.hypot(re, im); }
+      if (nas) { h *= nA / Math.hypot(1 - nB * c1 - nC * c2, nB * s1 + nC * s2w); h *= Math.hypot(zA + zB * c1 + zC * c2, -(zB * s1 + zC * s2w)); }
+      const e = 1 / (k * k); pin += e; pout += h * h * e;
+    }
+    const tgOut = Math.sqrt(pin / (pout + 1e-12)) * 0.8;
+    if (!(this.fOut > 0)) this.fOut = tgOut; const out0 = this.fOut; this.fOut = tgOut;
+    // breath: aspiration noise shaped by the tract, voiced part darker; at full it's a whisper
     const br = wt === 'breath' ? wa : 0, eK = 1 - Math.exp(-1 / (0.01 * ZSR)), tK = 1 - Math.exp(-TWO_PI * 2500 / ZSR);
     // creak: irregular pulses at about half the pitch (vocal fry, Danish stød)
     const ck = wt === 'creak' ? wa : 0, ckInc = Math.max(20, f0) * 0.5 / ZSR;
     let ckG = null;
-    if (ck) { ckG = ZFilter.mul; for (let i = 0; i < n; i++) { this.ck += ckInc * this.ckJ; if (this.ck >= 1) { this.ck -= 1; this.ckJ = 0.75 + this.rnd() * 0.5; } ckG[i] = 1 - ck * 0.9 * (1 - Math.exp(-this.ck * 9)); } let e2 = 0; for (let i = 0; i < n; i++) e2 += ckG[i] * ckG[i]; this.ckN += (Math.sqrt(n / Math.max(1e-6, e2)) - this.ckN) * 0.2; const nn = Math.min(4, this.ckN); for (let i = 0; i < n; i++) ckG[i] *= nn; }
+    if (ck) { ckG = ZFilter.mul; for (let i = 0; i < n; i++) { this.ck += ckInc * this.ckJ; if (this.ck >= 1) { this.ck -= 1; this.ckJ = 0.75 + this.rnd() * 0.5; } ckG[i] = 1 - ck * 0.9 * (1 - Math.exp(-this.ck * 9)); } }
     for (let c = 0; c < 2; c++) {
       const X = c ? R : L, o = c * 16;
       for (let i = 0; i < n; i++) {
         let x = X[i];
-        if (br) { const ax = Math.abs(x); s[o + 12] += (ax - s[o + 12]) * eK; s[o + 13] += (x - s[o + 13]) * tK; x = (x * (1 - 0.5 * br) + s[o + 13] * 0.5 * br) * (1 - 0.55 * br * br) + (this.rnd() * 2 - 1) * s[o + 12] * br * 3.2; }
-        let y = 0;
-        for (let j = 0; j < 4; j++) {
-          const q5 = j * 5, a1 = co[q5], a2 = co[q5 + 1], a3 = co[q5 + 2], k = co[q5 + 3], gg = co[q5 + 4], q = o + j * 2; const ic1 = s[q], ic2 = s[q + 1];
-          const v3 = x - ic2, v1 = a1 * ic1 + a2 * v3, v2 = ic2 + a2 * ic1 + a3 * v3; s[q] = 2 * v1 - ic1; s[q + 1] = 2 * v2 - ic2;
-          y += k * v1 * gg;
+        if (br) { const ax = Math.abs(x); s[o + 12] += (ax - s[o + 12]) * eK; s[o + 13] += (x - s[o + 13]) * tK; x = (x * (1 - 0.5 * br) + s[o + 13] * 0.5 * br) * (1 - 0.55 * br * br) + (this.rnd() * 2 - 1) * s[o + 12] * br * 2.4; }
+        if (nas) {   // nasal zero then pole, before the oral formants
+          const z1 = s2[o], z2 = s2[o + 1], yz = zA * x + zB * z1 + zC * z2; s2[o + 1] = z1; s2[o] = x;
+          const p1 = s2[o + 2], p2 = s2[o + 3], yp = nA * yz + nB * p1 + nC * p2; s2[o + 3] = p1; s2[o + 2] = yp; x = yp;
         }
-        if (nas) {
-          { const ic1 = s[o + 8], ic2 = s[o + 9], v3 = x - ic2, v1 = na1 * ic1 + ngP * na1 * v3, v2 = ic2 + ngP * na1 * ic1 + ngP * ngP * na1 * v3; s[o + 8] = 2 * v1 - ic1; s[o + 9] = 2 * v2 - ic2; y += nkP * v1 * nas * 0.9; }
-          { const ic1 = s[o + 10], ic2 = s[o + 11], v3 = y - ic2, v1 = za1 * ic1 + ngZ * za1 * v3, v2 = ic2 + ngZ * za1 * ic1 + ngZ * ngZ * za1 * v3; s[o + 10] = 2 * v1 - ic1; s[o + 11] = 2 * v2 - ic2; y -= nkZ * v1 * nas * 0.85; }
+        let y = x;
+        for (let j = 4; j >= 0; j--) {   // F5 → F1 (Klatt order)
+          const q = o + j * 2, y1 = s[q], y2 = s[q + 1], yy = co[j * 3] * y + co[j * 3 + 1] * y1 + co[j * 3 + 2] * y2;
+          s[q + 1] = y1; s[q] = Math.abs(yy) < 1e-20 ? 0 : yy; y = yy;
         }
-        X[i] = y * 2.2 * (ckG ? ckG[i] : 1);
+        X[i] = y * (out0 + (tgOut - out0) * (i + 1) / n) * (ckG ? ckG[i] : 1);
       }
     }
   }
 }
-ZFilter.tL = new Float32Array(1024); ZFilter.tR = new Float32Array(1024); ZFilter.sL = new Float32Array(1024); ZFilter.sR = new Float32Array(1024); ZFilter.mul = new Float32Array(1024); ZFilter.ff = new Float64Array(4); ZFilter.co = new Float64Array(20);
+ZFilter.tL = new Float32Array(1024); ZFilter.tR = new Float32Array(1024); ZFilter.sL = new Float32Array(1024); ZFilter.sR = new Float32Array(1024); ZFilter.mul = new Float32Array(1024); ZFilter.ff = new Float64Array(6); ZFilter.co = new Float64Array(20);
 var ZFKEYS = ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'], ZROUTE = ['osc1', 'osc2', 'pure', 'sub', 'noise'];
 
 /* ---------- FX: biquads ---------- */
@@ -2181,6 +2205,7 @@ class ZShape {
 }
 var ZSRC = ['osc1', 'osc2', 'pure'];
 var ZLA = 64;   // limiter look-ahead (~1.5 ms)
+var ZLHOLD = 2000;   // guardrail: hold gain reduction ~45 ms — longer than any bass cycle, so the limiter never wobbles inside a wave (that reads as clipping on bass)
 function zKnee(x) { const a = Math.abs(x); return a <= 0.9 ? x : Math.sign(x) * (0.9 + 0.1 * Math.tanh((a - 0.9) * 10)); }
 class ZVoice {
   constructor(i) {
@@ -2317,6 +2342,14 @@ class ZorpProcessor extends ZBase {
       const v = this.voices.find(x => !x.active) || this.voices.reduce((a, b) => a.age < b.age ? a : b);
       v.dying = false; v.start(note, vv, ++this.age, gl ? from : null, gl); if (P.guard.basslock) { v.osc1.phase = 0; v.osc2.phase = 0; v.subPh = 0; for (const k of ['osc1', 'osc2']) v.uni[k].forEach((t, u) => { t.phase = ((u + 1) * 0.618034) % 1; }); }
       this.lastPitch = note; this.lastNote = note; this.lastF0 = 440 * Math.pow(2, (note - 69) / 12); return;
+    }
+    // poly guardrail: the same note again while it still sounds (held or releasing) retriggers that voice in place instead of
+    // stacking a second, phase-aligned copy on top (+6 dB spikes on fast bass repeats). Sample playheads must restart: crossfade.
+    const same = this.voices.filter(v => v.active && !v.dying && v.note === note);
+    if (same.length) {
+      const sampleSrc = (P.osc1.on && P.osc1.mode === 'sample') || (P.osc2.on && P.osc2.mode === 'sample') || (P.pure.on && P.pure.ph.mode !== 'run');
+      if (!sampleSrc) { const keep = same.sort((a, b) => b.age - a.age)[0]; for (const v of same) if (v !== keep) { v.env.kill(); v.hr.kill(); v.dying = true; } keep.released = false; keep.retrig(note, vv, ++this.age, 0); this.lastPitch = note; this.lastNote = note; this.lastF0 = 440 * Math.pow(2, (note - 69) / 12); return; }
+      for (const v of same) { v.env.kill(); v.hr.kill(); v.dying = true; }
     }
     // poly: guardrail CPU budget + the playstyle voice count
     const nf = ZFKEYS.filter(k => P[k] && P[k].on).length;
@@ -2854,7 +2887,7 @@ class ZorpProcessor extends ZBase {
         // instead of squared off; a soft knee above 0.9 only catches what slips through
         const pk = Math.max(Math.abs(l), Math.abs(r)), thr = 0.89, want = pk > thr ? thr / pk : 1;
         if (want < this.gEnd || (want < this.gCur && this.gStep >= 0)) { this.gEnd = Math.min(this.gEnd, want); const st = (this.gEnd - this.gCur) / ZLA; if (st < this.gStep || this.gStep >= 0) this.gStep = st; }
-        if (this.gStep < 0) { this.gCur += this.gStep; if (this.gCur <= this.gEnd) { this.gCur = this.gEnd; this.gStep = 0; this.gHold = ZLA; } }
+        if (this.gStep < 0) { this.gCur += this.gStep; if (this.gCur <= this.gEnd) { this.gCur = this.gEnd; this.gStep = 0; this.gHold = ZLHOLD; } }
         else if (this.gHold > 0) this.gHold--;
         else { this.gCur = 1 + (this.gCur - 1) * rel; this.gEnd = Math.max(this.gEnd, this.gCur); }
         const w = this.laW, dl = this.laL[w], dr = this.laR[w]; this.laL[w] = l; this.laR[w] = r; this.laW = (w + 1) % ZLA;
@@ -2957,6 +2990,14 @@ const PRESETS = {
   'Spoken pad': p => { p.osc1.mode = 'sample'; p.osc1.sample = 'spoken_schiller'; p.osc1.tone = 0.6; p.osc1.noise = 1.4; p.osc1.ph = mkPh({ rate: 0.06, mode: 'run' }); p.osc2.on = true; p.osc2.ph.offset = 0; p.osc2.level = 0.35; p.env = mkEnv({ a: 0.4, d: 0.5, s: 1, r: 1.5 }); },
   'Folded bass': p => { p.osc1.ph.offset = 0.5; p.osc1.warp = 'fold'; p.osc1.warpAmt = 0.15; p.osc1.oct = -1; p.osc2.on = true; p.osc2.warp = 'sync'; p.osc2.warpAmt = 0.3; p.osc2.level = 0.3; p.osc2.oct = -1; p.sub.on = true; p.sub.level = 0.45; p.env = mkEnv({ a: 0.003, d: 0.6, s: 0.6, r: 0.25 }); p.env2 = mkEnv({ a: 0.003, d: 0.35, s: 0, r: 0.2 }); p.mods = [mod('env2', 'osc1.warpAmt', 0.6), mod('m1', 'osc2.warpAmt', 0.6), mod('vel', 'osc1.warpAmt', 0.2)]; p.macros[0].name = 'SYNC'; },
   'Vowel pad': p => { p.osc1.ph.offset = 0.5; p.osc2.on = true; p.osc2.semi = 7; p.osc2.level = 0.4; p.osc2.fine = 8; p.f1.on = true; p.f1.type = 'formant'; p.f1.vf = 0.2; p.f1.vo = 0.4; p.f1.in = { osc1: true, osc2: true, pure: false, sub: false }; p.lfo1 = mkLfo({ preset: 'Random smooth', rate: 0.6 }); p.lfo2 = mkLfo({ preset: 'Sine', rate: 0.13, mode: 'run' }); p.env = mkEnv({ a: 0.6, d: 0.5, s: 1, r: 1.6 }); p.mods = [mod('lfo1', 'f1.vf', 0.7, true), mod('lfo2', 'f1.vo', 0.6, true), mod('m1', 'f1.size', 0.5, true)]; p.macros[0].name = 'SIZE'; },
+  // a clean sine bass that stays clean (mono, bass lock, open filter) — the four macros take it somewhere wackier
+  'Sine bass': p => { p.osc1.ph.offset = 0; p.osc1.ph.rate = 0; p.osc1.oct = -1; p.osc1.level = 0.85; p.sub.on = true; p.sub.level = 0;
+    p.f1.on = true; p.f1.type = 'ladder'; p.f1.cutoff = 2400; p.f1.res = 0.15; p.f1.key = 1; p.f1.drive = 0;
+    p.env = mkEnv({ a: 0.003, d: 0.4, s: 0.85, r: 0.12 }); p.env2 = mkEnv({ a: 0.002, d: 0.25, s: 0, r: 0.1 });
+    p.play = { voices: 1, mode: 'mono', prio: 'last', glide: 0.035, slope: 0.5, glideMode: 'legato', velAmp: 0.25 };
+    p.lfo1 = mkLfo({ preset: 'Sine', rateMode: 'sync', sync: '1/8', mode: 'run' }); p._basslock = true;
+    p.mods = [mod('m1', 'osc1.ph.offset', 0.75), mod('m2', 'f1.drive', 0.8), Object.assign(mod('lfo1', 'f1.cutoff', 0.45, true), { via: 'm3' }), mod('m3', 'f1.cutoff', -0.35), mod('m4', 'sub.level', 0.6), mod('env2', 'f1.cutoff', 0.2)];
+    ['SHAPE', 'GROWL', 'WOBBLE', 'SUB'].forEach((nm, i) => p.macros[i].name = nm); },
   'Acid': p => { p.osc1.ph.offset = 0.5; p.osc1.oct = -1; p.f1.on = true; p.f1.type = 'diode'; p.f1.cutoff = 300; p.f1.res = 0.82; p.f1.drive = 0.5; p.f1.key = 0.5; p.env = mkEnv({ a: 0.002, d: 0.3, s: 0.5, r: 0.12 }); p.env2 = mkEnv({ a: 0.002, d: 0.22, s: 0, r: 0.1, dc: -6 }); p.mods = [mod('env2', 'f1.cutoff', 0.45), mod('vel', 'f1.cutoff', 0.15), mod('m1', 'f1.res', 0.17)]; p.macros[0].name = 'SQUELCH'; },
   'Hollow comb': p => { p.osc1.ph.offset = 0.5; p.f1.on = true; p.f1.type = 'odd'; p.f2.on = true; p.f2.type = 'comb'; p.f2.res = 0.88; p.f2.ratio = 2; p.f2.prev = true; p.f3.on = true; p.f3.type = 'svf'; p.f3.cutoff = 3500; p.f3.res = 0.1; p.env = mkEnv({ a: 0.005, d: 0.8, s: 0.5, r: 0.6 }); p.mods = [mod('lfo1', 'f2.ratio', 0.08, true), mod('m1', 'f1.mix', -0.8)]; p.lfo1 = mkLfo({ preset: 'Triangle', rate: 0.3, mode: 'run' }); p.macros[0].name = 'HOLLOW'; },
   'Legato lead': p => { p.osc1.ph.offset = 0.5; p.osc1.warp = 'squeeze'; p.osc1.warpAmt = 0.3; p.osc2.on = true; p.osc2.ph.offset = 0.75; p.osc2.level = 0.3; p.osc2.fine = 9; p.play = { voices: 1, mode: 'legato', prio: 'last', glide: 0.18, slope: 0.6, glideMode: 'legato', velAmp: 0.3 }; p.f1.on = true; p.f1.type = 'ladder'; p.f1.cutoff = 1800; p.f1.res = 0.35; p.env = mkEnv({ a: 0.01, d: 0.6, s: 0.8, r: 0.25 }); p.lfo1 = mkLfo({ preset: 'Sine', rate: 5.2 }); p.mods = [mod('mw', 'osc1.fine', 0.12, true), mod('mw', 'osc2.fine', 0.12, true), mod('env2', 'f1.cutoff', 0.2)]; p.comp.on = true; },
@@ -3438,7 +3479,7 @@ const ledT = {};
 function lightLeds(led) { for (const k in led) if (led[k]) { const d = $(`.led[data-k="${k}"]`); if (!d) continue; d.classList.add('on'); clearTimeout(ledT[k]); ledT[k] = setTimeout(() => d.classList.remove('on'), 220); } }
 for (const name in PRESETS) { const o = el('option', '', name); o.value = name; $('#preset').appendChild(o); }
 $('#preset').onchange = e => {
-  const name = e.target.value, np = initParams(); PRESETS[name](np); histPush(); applyP(np, { keep: ['master', 'bpm', 'guard', 'meq', 'tuning'], locks: true }); e.target.blur();
+  const name = e.target.value, np = initParams(); PRESETS[name](np); const bl = np._basslock; delete np._basslock; histPush(); applyP(np, { keep: ['master', 'bpm', 'guard', 'meq', 'tuning'], locks: true }); if (bl) { P.guard.basslock = true; changed(); toast('Bass Lock on — tuned, phase-locked low end', 1800); } e.target.blur();
 };
 knob($('#masterK'), { label: 'out', path: 'master', big: true, min: 0, max: 1, def: 0.8, get: () => P.master, set: v => P.master = v, fmt: fmt.pct });
 $('#bpm').onchange = e => { P.bpm = Math.min(300, Math.max(30, +e.target.value || 120)); changed(); };

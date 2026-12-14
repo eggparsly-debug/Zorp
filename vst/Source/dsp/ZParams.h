@@ -150,6 +150,7 @@ struct Params {
 inline int slotKind(const Params& P, int s) { return P.mk[s].kind; }
 
 // ---- side data + modulation routes ----
+struct Sample;
 struct Mod { int src = -1, via = -1, rc = -1; double amt = 0; bool bi = false, rev = false; double rp = 0.5, re = 0; Spec spec; bool valid = false; };
 struct ModGroup { size_t off = 0; bool semi = false; std::vector<Mod> conns; };
 struct Patch {
@@ -162,6 +163,7 @@ struct Patch {
     std::vector<Line> lines;                                     // osc shape lines
     std::vector<std::string> sampleNames;
     std::map<std::string, Card> userCards;
+    std::vector<std::shared_ptr<const Sample>> samples;   // resolved sampleNames (null = not loaded yet)
     Tuning tuning;
     std::vector<ModGroup> groups;
     bool fxVoice = false;

@@ -48,3 +48,13 @@ target_compile_definitions(Zorp PUBLIC
 target_link_libraries(Zorp
     PRIVATE ZorpWeb juce::juce_audio_utils juce::juce_gui_extra
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
+
+# end-to-end test of the plugin processor without a DAW (cmake -DZORP_HOST_TEST=ON)
+option(ZORP_HOST_TEST "build the processor round-trip test" OFF)
+if(ZORP_HOST_TEST)
+    juce_add_console_app(ZorpHostTest PRODUCT_NAME "ZorpHostTest" NEEDS_WEB_BROWSER TRUE)
+    target_sources(ZorpHostTest PRIVATE tests/host_test.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
+    target_include_directories(ZorpHostTest PRIVATE Source)
+    target_compile_definitions(ZorpHostTest PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0)
+    target_link_libraries(ZorpHostTest PRIVATE ZorpWeb juce::juce_audio_utils juce::juce_gui_extra)
+endif()

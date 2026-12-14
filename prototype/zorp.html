@@ -3595,7 +3595,9 @@ function zHostInit() {
   const be = window.__JUCE__.backend; let dec = null;
   ctx = { state: 'running', sampleRate: 48000, baseLatency: 0, outputLatency: 0, destination: null, suspend: async () => { }, resume: async () => { },
     decodeAudioData: ab => { if (!dec) dec = new OfflineAudioContext(2, 1, ctx.sampleRate); return dec.decodeAudioData(ab); } };
-  node = { port: { postMessage: m => { try { be.emitEvent('zorp', zPackMsg(m)); } catch (e) { console.error(e); } } }, connect() { }, disconnect() { } };
+  // samples go over as audio (the plugin analyses them itself and keeps them in the project)
+  const enc = m => m.type === 'sample' ? { type: 'sample', id: m.id, name: (lib[m.id] && lib[m.id].name) || m.id, sr: m.data.sr, L: m.data.L, R: m.data.mono ? null : m.data.R } : m;
+  node = { port: { postMessage: m => { try { be.emitEvent('zorp', zPackMsg(enc(m))); } catch (e) { console.error(e); } } }, connect() { }, disconnect() { } };
   engineKind = 'plugin';
   be.addEventListener('status', d => onStatus(Object.assign(ZST_DEF(), d)));
   be.addEventListener('midi', d => { for (const m of d) midiMsg(m[0], m[1], m[2], true); });
@@ -3603,6 +3605,10 @@ function zHostInit() {
   be.addEventListener('state', d => {
     if (d.sr > 0 && d.sr !== ctx.sampleRate) { ctx.sampleRate = d.sr; dec = null; }
     if (d.cards) { for (const id in d.cards) if (!CARDSTORE[id]) CARDSTORE[id] = d.cards[id]; saveCardStore(); }
+    // samples saved in the project that this page doesn't know (your own files): take them back from the plugin
+    const f32 = b => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return new Float32Array(u.buffer); };
+    for (const S of (d.samples || [])) if (!lib[S.id] && S.L) { const L = f32(S.L); lib[S.id] = { name: S.name || S.id, credit: 'saved in the project', status: 'raw', rawL: L, rawR: S.R ? f32(S.R) : L }; const m = /^user(\d+)$/.exec(S.id); if (m) userCount = Math.max(userCount, +m[1]); }
+    if ((d.samples || []).length) refillSelects();
     sendCards(); node.port.postMessage({ type: 'mwcc', cc: mwCC }); node.port.postMessage(ccMsg());
     if (d.params && d.params.osc1) { hist.mute = true; applyP(d.params, { quiet: true }); hist.mute = false; histPush(); }
     else node.port.postMessage({ type: 'params', params: P });

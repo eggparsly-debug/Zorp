@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <set>
 
 using namespace juce;
 
@@ -13,6 +14,7 @@ ZorpProcessor::ZorpProcessor()
 }
 
 ZorpProcessor::~ZorpProcessor() {
+    *alive = false; pool.removeAllJobs(true, 10000);
     delete incoming.exchange(nullptr);
     collectGarbage();
 }
@@ -40,6 +42,7 @@ void ZorpProcessor::publish() {
     if (!P.isObj()) P = zorp::JVal::parse("{}");   // defaults = the page's Init
     const zorp::JVal C = zorp::JVal::parse(cj);
     auto np = zc::buildPatch(P, &C);
+    { const ScopedLock sl(libLock); zc::resolveSamples(*np, lib); }
     collectGarbage();
     delete incoming.exchange(np.release());   // a patch the audio thread never took is simply replaced
 }
@@ -138,7 +141,33 @@ void ZorpProcessor::handleUiMessage(const var& m) {
     else if (type == "pb") pushCmd(cPb, 0, float(double(m["v"])));
     else if (type == "panic") pushCmd(cPanic, 0, 0);
     else if (type == "resetRun") pushCmd(cResetRun, 0, 0);
-    // 'sample': the sampler milestone
+    else if (type == "sample") {
+        auto f32 = [](const var& v) { std::vector<float> out; if (!v.isObject()) return out; MemoryOutputStream mo; if (!Base64::convertFromBase64(mo, v["b64"].toString())) return out; out.resize(mo.getDataSize() / 4); std::memcpy(out.data(), mo.getData(), out.size() * 4); return out; };
+        Raw r; r.name = m["name"].toString().toStdString(); r.sr = double(m["sr"]); r.L = f32(m["L"]); r.R = f32(m["R"]);
+        if (!r.L.empty()) addSample(m["id"].toString().toStdString(), std::move(r));
+    }
+}
+
+// analyse a sample off the audio and message threads, then hand the engine a patch that has it
+void ZorpProcessor::addSample(const std::string& id, Raw raw) {
+    if (!(raw.sr > 0)) raw.sr = hostSr.load();
+    { const ScopedLock sl(stateLock); raws[id] = raw; }
+    auto al = alive;
+    pool.addJob([this, al, id, raw = std::move(raw)]() mutable {
+        if (!*al) return;
+        const double sr = hostSr.load();
+        auto rs = [&](const std::vector<float>& x) {   // linear resample to the engine rate (projects can reopen at another rate)
+            if (x.empty() || std::abs(raw.sr - sr) < 0.5) return x;
+            const double k = raw.sr / sr; std::vector<float> y(size_t(std::floor((x.size() - 1) / k)) + 1);
+            for (size_t i = 0; i < y.size(); i++) { const double p = i * k; const size_t j = size_t(p); const double f = p - double(j); y[i] = float(x[j] + ((j + 1 < x.size() ? x[j + 1] : x[j]) - x[j]) * f); }
+            return y;
+        };
+        std::vector<float> L = rs(raw.L), R = raw.R.empty() ? L : rs(raw.R);
+        auto smp = zc::zorpAnalyze(L, R, sr);
+        if (!*al) return;
+        { const ScopedLock sl(libLock); lib[id] = smp; }
+        publish();
+    });
 }
 
 void ZorpProcessor::applyCcMap(const var& m) {   // {map: {cc: path}, specs: {cc: {min, max, curve, step}}}
@@ -155,12 +184,34 @@ void ZorpProcessor::applyCcMap(const var& m) {   // {map: {cc: path}, specs: {cc
     const SpinLock::ScopedLockType sl(ccLock); ccm = nm;
 }
 
+// the samples the current patch uses: int16 for the project file, float32 for the page
+std::string ZorpProcessor::samplesJson(bool pcm16) {
+    const zorp::JVal P = zorp::JVal::parse(patchJson);
+    std::set<std::string> used; for (const char* k : {"osc1.sample", "osc2.sample", "pure.sample", "pure.morph.smp", "pure.morph2.smp"}) { const auto& v = P.at(k); if (v.isStr()) used.insert(v.s); }
+    auto b64 = [pcm16](const std::vector<float>& x) {
+        if (pcm16) { std::vector<int16_t> q(x.size()); for (size_t i = 0; i < x.size(); i++) q[i] = int16_t(std::lround(std::clamp(x[i], -1.f, 1.f) * 32767)); return Base64::toBase64(q.data(), q.size() * 2).toStdString(); }
+        return Base64::toBase64(x.data(), x.size() * 4).toStdString();
+    };
+    std::string out = "{"; bool first = true;
+    for (auto& kv : raws) {
+        if (!used.count(kv.first)) continue;
+        zorp::JVal nm; nm.t = zorp::JVal::Str; nm.s = kv.second.name;
+        out += std::string(first ? "" : ",") + "\"" + kv.first + "\":{\"name\":" + nm.dump() + ",\"sr\":" + std::to_string(kv.second.sr) + ",\"L\":\"" + b64(kv.second.L) + "\",\"R\":" + (kv.second.R.empty() ? std::string("null") : "\"" + b64(kv.second.R) + "\"") + "}";
+        first = false;
+    }
+    return out + "}";
+}
+
 var ZorpProcessor::stateForUi() {
     const ScopedLock sl(stateLock);
     auto* o = new DynamicObject();
     o->setProperty("sr", hostSr.load());
     o->setProperty("params", patchJson.empty() ? var() : JSON::parse(String(patchJson)));
     o->setProperty("cards", JSON::parse(String(cardsJson)));
+    Array<var> smps;
+    if (auto* so = JSON::parse(String(samplesJson(false))).getDynamicObject())
+        for (auto& kv : so->getProperties()) { auto* e = new DynamicObject(); e->setProperty("id", kv.name.toString()); e->setProperty("name", kv.value["name"]); e->setProperty("L", kv.value["L"]); e->setProperty("R", kv.value["R"]); smps.add(var(e)); }
+    o->setProperty("samples", smps);
     return var(o);
 }
 
@@ -168,7 +219,7 @@ var ZorpProcessor::stateForUi() {
 void ZorpProcessor::getStateInformation(MemoryBlock& destData) {
     const ScopedLock sl(stateLock);
     const std::string s = "{\"zorp\":18,\"params\":" + (patchJson.empty() ? std::string("null") : patchJson) + ",\"cards\":" + cardsJson +
-                          ",\"mwcc\":" + std::to_string(mwCC.load()) + ",\"ccmap\":" + ccMapJson + "}";
+                          ",\"mwcc\":" + std::to_string(mwCC.load()) + ",\"ccmap\":" + ccMapJson + ",\"samples\":" + samplesJson(true) + "}";
     destData.replaceAll(s.data(), s.size());
 }
 void ZorpProcessor::setStateInformation(const void* data, int sizeInBytes) {
@@ -182,6 +233,11 @@ void ZorpProcessor::setStateInformation(const void* data, int sizeInBytes) {
     }
     if (st["mwcc"].isNum()) mwCC = std::clamp(st["mwcc"].i(1), 0, 127);
     applyCcMap(JSON::parse(String(ccMapJson)));
+    if (st["samples"].isObj()) for (auto& kv : st["samples"].o) {   // 16-bit audio saved in the project
+        auto pcm = [](const zorp::JVal& v) { std::vector<float> out; if (!v.isStr()) return out; MemoryOutputStream mo; if (!Base64::convertFromBase64(mo, String(v.s))) return out; const auto* q = static_cast<const int16_t*>(mo.getData()); out.resize(mo.getDataSize() / 2); for (size_t i = 0; i < out.size(); i++) out[i] = q[i] / 32767.f; return out; };
+        Raw r; r.name = kv.second["name"].str(kv.first); r.sr = kv.second["sr"].num(48000); r.L = pcm(kv.second["L"]); r.R = pcm(kv.second["R"]);
+        if (!r.L.empty()) addSample(kv.first, std::move(r));
+    }
     if (const auto& P = st["params"]; P.isObj()) for (int i = 0; i < 4; i++) { const double v = P["macros"][size_t(i)]["v"].num(-1); if (v >= 0) macros[size_t(i)]->setValueNotifyingHost(float(v)); }
     publish();
     stateVersion++;

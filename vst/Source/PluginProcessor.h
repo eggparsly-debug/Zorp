@@ -3,6 +3,7 @@
 #include <atomic>
 #include <array>
 #include "dsp/ZEngine.h"
+#include <map>
 
 // The Zorp plugin. The editor is the prototype's own page (in a web view); it sends the same messages it sends the
 // browser engine ('params', 'noteOn', 'mw' …) and gets 'status' back. The C++ engine is a port of engine.js and reads
@@ -71,6 +72,12 @@ private:
     struct CCMap { int64_t off = -1; zc::Spec spec; };
     juce::SpinLock ccLock; std::array<CCMap, 128> ccm{};
 
+    // samples: the audio as the page sent it (saved in the project) and the analysed versions the engine plays
+    struct Raw { std::string name; double sr = 48000; std::vector<float> L, R; };
+    std::map<std::string, Raw> raws; zc::SampleLib lib; juce::CriticalSection libLock;
+    juce::ThreadPool pool{1}; std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    void addSample(const std::string& id, Raw raw);
+    std::string samplesJson(bool pcm16);   // call with stateLock held
     juce::CriticalSection stateLock;
     std::string patchJson, cardsJson = "{}", ccMapJson = "{}";
     int loadHot = 0; double busy = 0; int busyBlocks = 0;

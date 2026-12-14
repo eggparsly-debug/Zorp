@@ -2,6 +2,7 @@
 // Not yet ported: the sampler (osc SAMPLE mode, PURE). Those sources render silence until the sampler milestone.
 #pragma once
 #include "ZOsc.h"
+#include "ZSample.h"
 #include "ZFilter.h"
 #include "ZFx.h"
 #include <atomic>
@@ -66,19 +67,22 @@ struct Voice {
     float xprev[5][1024] = {};
     ZNoise nz, nz2; int nzSeed = 0; double nzT = 0; double sndU[8]; int nsndU = 0; double subHz = 55, pPos = 0;
     Params VPprev; bool hasVPprev = false; double stepPrev[5]; bool hasStepPrev[5] = {}; double stepSeen[5]; bool hasStepSeen[5] = {};
-    double tailT = 0; XState xs[2][2][16];
+    double tailT = 0; XState xs[3][2][16];
     PhState ph[3]; ZEnv menv2, menv3, menvL[3]; PhState lfoE[2], lfo[3];
     double lv[5]; Vals vals; ZFilter fs[6]; ZDist dist;
+    ZGlide glide; ZRaw raw; bool pureOn = false, pureKill = false; double pureGain = 0, pzl = 0, pzz = 0;
+    struct PX { std::vector<float> L, R; int w = 0, rd = 0, rd0 = 0, per = 200, cnt = 0; double fade = 1, lp = 0, last = 0; } pxs[2];
     bool active = false, released = false, dying = false; int note = 60, age = 0; double vel = 1, subPh = 0, pitch = 60, target = 60, gFrom = 60, gT = 0, gDur = 0;
     int uniMade[2] = {0, 0};   // unison tables are made on first use (as in engine.js), which decides their starting phase
     static uint32_t nseed(int k) { const uint32_t s = uint32_t(zHash(k + 1000) * 4294967295.0); return s ? s : 7; }
-    explicit Voice(int i) : id(i), nz(nseed(84 + 2 * i)), nz2(nseed(85 + 2 * i)) {
+    explicit Voice(int i) : id(i), nz(nseed(84 + 2 * i)), nz2(nseed(85 + 2 * i)), glide(i * 7 + 3) {
+        for (auto& x : pxs) { x.L.assign(8192, 0.f); x.R.assign(8192, 0.f); }
         osc[0] = std::make_unique<ZTable>(i * 2 + 1); osc[1] = std::make_unique<ZTable>(i * 2 + 2);
         for (int k = 0; k < 2; k++) for (int u = 0; u < 7; u++) uni[k][u] = std::make_unique<ZTable>(i * 64 + (k ? 32 : 0) + u + 3);
         for (auto& a : ugp) std::fill(std::begin(a), std::end(a), -1.0);
         std::fill(std::begin(lv), std::end(lv), std::nan(""));
     }
-    void prepare(double sr) { for (auto& f : fs) f.sr = sr; dist.sr = sr; dist.cyc.sr = sr; }
+    void prepare(double sr) { for (auto& f : fs) f.sr = sr; dist.sr = sr; dist.cyc.sr = sr; glide.sr = sr; }
     void restartMods() { for (auto& s : lfoE) s = PhState(); for (auto& s : lfo) s = PhState(); }
     void start(int n, double v, int a, double from, bool hasFrom, double gdur) {
         tailT = 0; note = n; target = n; pitch = hasFrom ? from : n; gFrom = pitch; gT = 0; gDur = (hasFrom && gdur > 0) ? gdur : 0;
@@ -91,7 +95,7 @@ struct Voice {
         for (auto& p : ph) p = PhState();
         menv2.v = 0; menv2.on(false); menv3.v = 0; menv3.on(false); for (auto& e : menvL) { e.v = 0; e.on(false); } restartMods();
         std::fill(std::begin(lv), std::end(lv), std::nan(""));
-        osc[0]->reset(); osc[1]->reset(); for (auto& f : fs) f.reset(); dist.reset(); subPh = 0;
+        osc[0]->reset(); osc[1]->reset(); glide.reset(); for (auto& f : fs) f.reset(); dist.reset(); raw.reset(); subPh = 0; pureKill = false; pureGain = 0;
     }
     ZTable& uniTab(int k, int u) { while (uniMade[k] < u) uni[k][uniMade[k]++]->fresh(); return *uni[k][u - 1]; }
     void glideTo(int n, double dur) { gFrom = pitch; target = n; note = n; gT = 0; gDur = dur > 0 ? dur : 0; if (!gDur) pitch = n; }
@@ -129,7 +133,7 @@ public:
 
     void prepare(double sampleRate) {
         sr = sampleRate; for (auto& v : voices) v->prepare(sr);
-        for (auto& f : gfs) f.sr = sr; gdist.sr = sr; gdist.cyc.sr = sr;
+        for (auto& f : gfs) f.sr = sr; gdist.sr = sr; gdist.cyc.sr = sr; gGlide.sr = sr;
         dly.prepare(sr); rev.prepare(sr); flg.sr = sr; comp.sr = sr; meq.sr = sr; noiseLevels(sr);
         laW = 0; std::fill(std::begin(laL), std::end(laL), 0.f); std::fill(std::begin(laR), std::end(laR), 0.f); gCur = gEnd = 1; gStep = 0; gHold = 0;
     }
@@ -200,6 +204,9 @@ public:
         if (na >= capL) { std::sort(act, act + na, [](Voice* a, Voice* b) { return a->released == b->released ? a->age < b->age : a->released; }); act[0]->kill(); led[4] = 1; }
         Voice& v = freeVoice(); v.dying = false; v.start(note, vv, ++age, lastPitch, gl && hasLastPitch, gl); bassLockStart(v);
         lastPitch = note; hasLastPitch = true; lastNote = note; lastF0 = f0of(note);
+        // guardrail: at most 4 per-voice pure-sample instances
+        Voice* pp[NV]; int np = 0; for (auto& x : voices) if (x->active && x->pureOn && !x->pureKill && x.get() != &v) pp[np++] = x.get();
+        if (np >= 4) { std::sort(pp, pp + np, [](Voice* a, Voice* b) { return a->age < b->age; }); pp[0]->pureKill = true; led[4] = 1; }
     }
     void noteOff(int note) {
         if (pt && pt->P.kbLock && pt->P.scale.on) note = zScaleSnap(note, pt->P.scale);
@@ -300,10 +307,9 @@ public:
                     for (int u = 0; u < M; u++) {
                         const double g1 = uGn[u], g0 = prev[u] < 0 ? g1 : prev[u]; prev[u] = g1; if (u > 0 && g0 <= 0 && g1 <= 0) continue;
                         ZTable& t = u == 0 ? osc : v.uniTab(s, u); const double fu = std::min(freq * std::pow(2, uSt[u] / 12), sr * 0.45); const bool near = u > 0 && std::abs(uSt[u]) <= 1.01;
-                        if (c.mode == 1) std::fill(tmp, tmp + n, 0.f);
-                        else if (u == 0) t.render(octx, c, line, lh, pos, n, fu, tmp, std::min(freq * std::pow(2, hi / 12), sr * 0.45), nullptr);
-                        else t.render(octx, c, line, lh, pos, n, fu, tmp, 0, near ? &osc : nullptr);
-                        if (u == 0 && VP.guard.basslock && c.mode == 0) fundGuard(osc, tmp, n, freq, nullptr);
+                        if (u == 0) t.render(octx, c, line, lh, pos, jmp, n, fu, tmp, std::min(freq * std::pow(2, hi / 12), sr * 0.45), nullptr, sample(c.sample), false);
+                        else t.render(octx, c, line, lh, pos, jmp, n, fu, tmp, 0, near ? &osc : nullptr, sample(c.sample), true);
+                        if (u == 0 && VP.guard.basslock) fundGuard(osc, tmp, n, freq, nullptr);
                         const double pa = std::max(-1.0, std::min(1.0, uPan[u] + pan0)), pl = std::cos((pa + 1) * PI / 4), pr = std::sin((pa + 1) * PI / 4);
                         for (int i = 0; i < n; i++) { const double x = tmp[i] * (g0 + (g1 - g0) * (i + 1) / n); uL[i] += float(x * pl); uR[i] += float(x * pr); }
                     }
@@ -318,13 +324,12 @@ public:
                     continue;
                 }
                 std::fill(std::begin(v.ugp[s]), std::end(v.ugp[s]), -1.0);
-                if (c.mode == 1) std::fill(tmp, tmp + n, 0.f);   // SAMPLE mode: arrives with the sampler port
-                else osc.render(octx, c, line, lh, pos, n, std::min(freq, sr * 0.45), tmp, 0, nullptr);
+                osc.render(octx, c, line, lh, pos, jmp, n, std::min(freq, sr * 0.45), tmp, 0, nullptr, sample(c.sample), false);
                 v.shp[s].run(tmp, n, c.warp, c.warpAmt, sr); v.shp2[s].run(tmp, n, c.warp2, c.warpAmt2, sr);
                 clearCross();
                 if (npost) crossPost(v, s, osc, tmp, nullptr, n, npost);
                 { float* xb = xbuf[s]; float* xp = v.xprev[s]; for (int i = 0; i < n; i++) xb[i] = xp[i] = tmp[i]; done[s] = true; }
-                if (VP.guard.basslock && c.mode == 0) {
+                if (VP.guard.basslock) {
                     double r[3]; if (fundGuard(osc, tmp, n, freq, r) && s == 0 && (bassNote < 0 || v.target < bassNote)) { bassNote = v.target; bassDb = 20 * std::log10((r[0] + 1e-6) / (r[1] + 1e-6)); bassAdd = r[2] > 1e-5 ? 20 * std::log10((r[0] + r[2]) / (r[0] + 1e-6)) : 0; }
                 } else osc.fg[6] = 0;
                 if (c.srcOnly) continue;
@@ -332,10 +337,52 @@ public:
                 const double lp = std::isnan(v.lv[s]) ? lvl : v.lv[s]; v.lv[s] = lvl; srcs[ns++] = s;
                 for (int i = 0; i < n; i++) { const double x = tmp[i] * gb[i] * (lp + (lvl - lp) * (i + 1) / n); sL[s][i] += float(x * gl); sR[s][i] += float(x * gr); }
             }
-            // (per-voice PURE sample: sampler port)
+            {   // per-voice PURE sample (Trigger / Hit&Run playheads)
+                const Pure& pc = VP.pure; v.pureOn = pc.on && pc.ph.mode != PH_RUN;
+                const Sample* sm = v.pureOn ? sample(pc.sample) : nullptr;
+                if (sm) {
+                    double* pos = vpos[2]; uint8_t* jmp = vjmp[2]; PhState& st = v.ph[2];
+                    phaseFor(T, 2, st, n, pos, jmp, pc.ph.mode == PH_TRIG || v.released, VP, &v.vals);
+                    const float* gb = pc.trig == 1 ? hrB : envB; const double lvl = pc.level * vg, pan = pc.pan, gl = std::cos((pan + 1) * PI / 4), gr = std::sin((pan + 1) * PI / 4);
+                    const double tgt = (v.pureKill || (pc.ph.once && st.done)) ? 0 : 1, lp = std::isnan(v.lv[2]) ? lvl : v.lv[2]; v.lv[2] = lvl; srcs[ns++] = 2;
+                    v.pPos = pos[n - 1]; float* xpp = v.xprev[2];
+                    GOp ops[6]; int nops = pureOps(VP, ops); int npost = 0; pureCross(VP, v, done, n, ops, nops, npost);
+                    GCtx gc{baseHz, VP.bpm > 0 ? VP.bpm : 120, &VP.scale, &pt->samples};
+                    v.glide.setOps(ops, nops, nops ? &gc : nullptr);
+                    for (int i = 0; i < n; i++) {
+                        const double ps = pos[i] * (sm->len - 1); double l, r;
+                        if (pc.mode == 1) { v.raw.read(*sm, ps, jmp[i], sr); l = v.raw.l; r = v.raw.r; if (v.raw.aa) sled.alias = 1; if (jmp[i]) sled.smooth = 1; }
+                        else { v.glide.tick(fft, win, sled, *sm, ps, jmp[i]); l = v.glide.l; r = v.glide.r; }
+                        xpp[i] = float((l + r) * 0.5); pL[i] = float(l); pR[i] = float(r);
+                        if (npost) { const double m = xpp[i]; v.pzl += (m - v.pzl) * 0.06; pWr[i] = v.pzz <= 0 && v.pzl > 0 ? 1.f : -1.f; v.pzz = v.pzl; }
+                    }
+                    done[2] = true;
+                    if (npost) pureXPost(v, npost, pL, pR, n, pWr);
+                    if (!pc.srcOnly) for (int i = 0; i < n; i++) { v.pureGain += (tgt - v.pureGain) * 0.002; const double g = gb[i] * (lp + (lvl - lp) * (i + 1) / n) * v.pureGain; sL[2][i] += float(pL[i] * g * gl); sR[2][i] += float(pR[i] * g * gr); }
+                    else { ns--; for (int i = 0; i < n; i++) v.pureGain += (tgt - v.pureGain) * 0.002; }
+                }
+            }
             const double f0 = baseHz * std::pow(2, oscSemis(VP, P0, 0, v.pitch) / 12);
             meterSrcs(srcs, ns, n);
             voiceOut(VP, v.dist, v.fs, n, f0, v.pitch, v.vel, srcs, ns);
+        }
+        {   // global PURE sample (Run playhead): keeps moving, notes only open the gate
+            const Pure& pc = P.pure; const Sample* sm = (pc.on && pc.ph.mode == PH_RUN) ? sample(pc.sample) : nullptr;
+            if (sm) {
+                const double* pos = gpos[2]; const uint8_t* jmp = gjmp[2]; const double tg = pc.trig == 1 ? hrGate : gate;
+                const double lvl = pc.level, pan = pc.pan, gl = std::cos((pan + 1) * PI / 4), gr = std::sin((pan + 1) * PI / 4);
+                std::fill(sL[2], sL[2] + n, 0.f); std::fill(sR[2], sR[2] + n, 0.f);
+                GOp ops[6]; const int nops = pureOps(P, ops); GCtx gc{lastF0 > 0 ? lastF0 : 110, P.bpm > 0 ? P.bpm : 120, &P.scale, &pt->samples}; gGlide.setOps(ops, nops, nops ? &gc : nullptr);
+                for (int i = 0; i < n; i++) {
+                    const double ps = pos[i] * (sm->len - 1); double l, r;
+                    if (pc.mode == 1) { gRaw.read(*sm, ps, jmp[i], sr); l = gRaw.l; r = gRaw.r; if (gRaw.aa) sled.alias = 1; if (jmp[i]) sled.smooth = 1; }
+                    else { gGlide.tick(fft, win, sled, *sm, ps, jmp[i]); l = gGlide.l; r = gGlide.r; }
+                    gpPrev[i] = float((l + r) * 0.5); gGate += (tg - gGate) * 0.003;
+                    if (!pc.srcOnly) { sL[2][i] += float(l * gGate * lvl * gl); sR[2][i] += float(r * gGate * lvl * gr); }
+                }
+                const int one[1] = {2}; meterSrcs(one, 1, n);
+                voiceOut(P, gdist, gfs, n, lastF0, lastNote, 0.8, one, 1);
+            }
         }
         const Params* PFp = &P;
         if (T.fxVoice && newestV && newestV->active) { Vals o = gv; const Vals& nv = newestV->vals; for (int s2 = 0; s2 < NSRC; s2++) if (nv.has[s2]) { o.v[s2] = nv.v[s2]; o.has[s2] = true; } for (int s2 = 0; s2 < NSRC; s2++) { if (nv.hasSt[s2]) { o.st[s2] = nv.st[s2]; o.hasSt[s2] = true; } } zApplyMods(T, P0, o, PFx); PFp = &PFx; }
@@ -390,7 +437,7 @@ private:
     int age = 0, lastNote = 60; double lastPitch = 60; bool hasLastPitch = false; double lastF0 = 261.6;
     double mw = 0, mwS = 0, pb = 0, pbS = 0;
     PhState gph[3], glfo[3], glfoE[2];
-    ZFilter gfs[6]; ZDist gdist; ZComp comp; ZDelay dly; ZReverb rev; ZFlange flg; ZMasterEQ meq;
+    ZFilter gfs[6]; ZDist gdist; ZGlide gGlide{999}; ZRaw gRaw; double gGate = 0; Led sled; float gpPrev[MAXN] = {}, pL[MAXN], pR[MAXN], pWr[MAXN]; ZComp comp; ZDelay dly; ZReverb rev; ZFlange flg; ZMasterEQ meq;
     double dcL = 0, dcR = 0, dcxL = 0, dcxR = 0, lowL[2] = {}, lowR[2] = {};
     static constexpr int LA = 64; float laL[LA] = {}, laR[LA] = {}; int laW = 0, gHold = 0; double gCur = 1, gEnd = 1, gStep = 0;
     double duck = 1; int duckDir = 0;
@@ -399,12 +446,14 @@ private:
     float mixL[MAXN], mixR[MAXN], tmp[MAXN], envB[MAXN], hrB[MAXN], vL[MAXN], vR[MAXN], uL[MAXN], uR[MAXN], nzR[MAXN], scratch[MAXN];
     float sL[6][MAXN], sR[6][MAXN], fL[6][MAXN], fR[6][MAXN], xbuf[5][MAXN], xfmBuf[MAXN], xwr[MAXN];
     double vpos[3][MAXN], gpos[3][MAXN]; uint8_t vjmp[3][MAXN], gjmp[3][MAXN];
-    float tre[TBL], tim[TBL]; float cr[600], ci[600];
+    float tre[TBL], tim[TBL]; float cr[600], ci[600], nre[N], nim[N];
     double uSt[8], uPan[8], uGn[8];
     OscCtx octx;
     XSpecOp xspecOps[2]; float auxCr[KMAX + 2], auxCi[KMAX + 2];
-    struct Post { int t; double a, b; const float* buf; int from, lane; } posts[2];
+    struct Post { int t; double a, b; const float* buf; int from, lane; } posts[2], pposts[2];
 
+    const Sample* sample(int id) const { return (pt && id >= 0 && id < int(pt->samples.size())) ? pt->samples[size_t(id)].get() : nullptr; }
+    int srcLen(const Params& P, int s) const { const int id = s == 2 ? P.pure.sample : P.osc(s).mode == 1 ? P.osc(s).sample : -2; if (id == -2) return -1; const Sample* sm = sample(id); return sm ? sm->len : 0; }
     static const Ph& phOf(const Params& P, int s) { return s == 0 ? P.osc1.ph : s == 1 ? P.osc2.ph : P.pure.ph; }
 
     void retire(Patch* p) { for (auto& r : retired) { Patch* e = nullptr; if (r.compare_exchange_strong(e, p)) return; } /* full: keep it alive (leak) rather than free on the audio thread */ }
@@ -412,7 +461,7 @@ private:
         if (pt) retire(pt); pt = p; curSig = sig; eco = p->P.guard.eco; hasPprev = false;
         for (auto& v : voices) { for (auto& f : v->fs) f.bl = p->P.guard.basslock; v->hasVPprev = false; }
         for (auto& f : gfs) f.bl = p->P.guard.basslock;
-        octx = OscCtx(); octx.sr = sr; octx.eco = eco; octx.bank = &cards; octx.user = &p->userCards; octx.fft = &fft; octx.tre = tre; octx.tim = tim; octx.cr = cr; octx.ci = ci;
+        octx = OscCtx(); octx.sr = sr; octx.eco = eco; octx.bank = &cards; octx.user = &p->userCards; octx.fft = &fft; octx.win = &win; octx.led = &sled; octx.nre = nre; octx.nim = nim; octx.tre = tre; octx.tim = tim; octx.cr = cr; octx.ci = ci;
     }
     void applyPending() { Patch* p = pending; pending = nullptr; apply(p, pendingSig); }
     static uint64_t structSig(const Params& P) {
@@ -510,8 +559,8 @@ private:
         for (int k : IV) if (P.inv[k] && o.has[k] && !gv.has[k]) { o.v[k] = 1 - o.v[k]; if (o.hasSt[k]) o.st[k] = -o.st[k]; }
     }
     void phaseFor(const Patch& T, int s, PhState& st, int n, double* pos, uint8_t* jmp, bool moving, const Params& P, const Vals* vals) {
-        const Ph& p = phOf(P, s); const double lenSec = 1;   // shape sources (sample lengths: sampler port)
-        const double cps = zPhCps(T, p, lenSec, P.bpm > 0 ? P.bpm : 120), thr = 0.05, g = 1 - std::exp(-1 / (0.003 * sr));
+        const Ph& p = phOf(P, s); const int len = srcLen(P, s); const double lenSec = len > 0 ? len / sr : 1;
+        const double cps = zPhCps(T, p, lenSec, P.bpm > 0 ? P.bpm : 120), thr = len > 0 ? std::max(0.0005, 0.02 * sr / len) : 0.05, g = 1 - std::exp(-1 / (0.003 * sr));
         const int D = p.drive;
         if (D >= 0 && vals && vals->has[D]) {
             const int sk = (D >= SRC_ENV2 && D <= SRC_LFO3) ? slotKind(P, D - 1) : -1;
@@ -594,6 +643,58 @@ private:
     }
 
     // ------------------------------------------------------------ cross synthesis (osc ← osc / sub / noise; PURE: sampler port)
+    int pureOps(const Params& VP, GOp* out) {
+        const Pure& pc = VP.pure; int n = 0; if (pc.mode == 1) return 0;
+        for (const Morph* M : {&pc.morph, &pc.morph2}) if (M->type != MO_NONE) out[n++] = {M->type, clamp01(M->a), clamp01(M->b), M->smp, false, 0};
+        return n;
+    }
+    // cross lanes on the PURE sample: spectral ones go into the glide reader, the rest run on its output
+    void pureCross(const Params& VP, Voice& v, const bool* done, int n, GOp* ops, int& nops, int& npost) {
+        const Pure& pc = VP.pure; npost = 0;
+        for (int li = 0; li < 2; li++) {
+            const XLane& X = li ? pc.x2 : pc.x; if (!X.on) continue;
+            int from = X.src != 0 ? X.src - 1 : (VP.osc1.on ? 0 : 1);
+            const bool fromOn = from == 0 ? VP.osc1.on : from == 1 ? VP.osc2.on : from == 3 ? VP.sub.on : from == 4 ? VP.noise.on : false;
+            if (from == 2 || !fromOn) continue;
+            const float* buf = done[from] ? xbuf[from] : v.xprev[from]; const double a = clamp01(X.a), b = clamp01(X.b);
+            if (isXSpec(X.type)) { if (pc.mode == 1) continue; v.glide.feedX(li, buf, n); if (nops < 6) ops[nops++] = {X.type, a, b, -1, true, li}; }
+            else pposts[npost++] = {X.type, a, b, buf, from, li};
+        }
+    }
+    void pureXPost(Voice& v, int npost, float* L, float* R, int n, const float* cw) {
+        int own = 0;
+        for (int q = 0; q < npost; q++) {
+            const Post& op = pposts[q];
+            if (op.t == X_RING || op.t == X_IMPOSE || op.t == X_CYCLES) { posts[own++] = op; continue; }
+            const float* sb = op.buf; const double a = op.a, b = op.b; double rm = 0; for (int i = 0; i < n; i++) rm += double(sb[i]) * sb[i]; const double nrm = 0.5 / (std::sqrt(rm / n) + 1e-6);
+            auto& S = v.pxs[op.lane]; const int M = 8191;
+            if (op.t == X_FM) {
+                const double D = 1 + a * a * 0.002 * sr;
+                for (int i = 0; i < n; i++) { S.L[size_t(S.w)] = L[i]; S.R[size_t(S.w)] = R[i]; const double m = std::max(-1.0, std::min(1.0, sb[i] * nrm)), d = D * (1 + m * (0.4 + b * 0.6)), rp = S.w - d; const int i0 = int(std::floor(rp)); const double f = rp - i0; const int j0 = i0 & M, j1 = (i0 + 1) & M; L[i] = float(S.L[size_t(j0)] + (S.L[size_t(j1)] - S.L[size_t(j0)]) * f); R[i] = float(S.R[size_t(j0)] + (S.R[size_t(j1)] - S.R[size_t(j0)]) * f); S.w = (S.w + 1) & M; }
+            } else if (op.t == X_SYNC) {
+                const float* sw = op.from < 2 ? v.osc[op.from]->wr : nullptr; const double kz = 1 - std::exp(-TWO_PI * 400 / sr); const int XF = 48;
+                for (int i = 0; i < n; i++) {
+                    S.L[size_t(S.w)] = L[i]; S.R[size_t(S.w)] = R[i]; S.cnt++;
+                    bool wrap; if (sw) wrap = sw[i] >= 0; else { S.lp += (sb[i] - S.lp) * kz; wrap = S.last <= 0 && S.lp > 0; S.last = S.lp; }
+                    if (wrap && S.cnt > 8) { S.per = S.cnt; S.cnt = 0; const int G = std::max(32, std::min(4000, int(std::round(S.per * (1 + b * 3))))); S.rd0 = S.rd; S.rd = S.w - G; S.fade = 0; }
+                    const int j = S.rd & M, j0 = S.rd0 & M; double yl = S.L[size_t(j)], yr = S.R[size_t(j)];
+                    if (S.fade < 1) { S.fade = std::min(1.0, S.fade + 1.0 / XF); yl = S.L[size_t(j0)] * (1 - S.fade) + yl * S.fade; yr = S.R[size_t(j0)] * (1 - S.fade) + yr * S.fade; S.rd0++; }
+                    S.rd++; L[i] = float(L[i] * (1 - a) + yl * a); R[i] = float(R[i] * (1 - a) + yr * a); S.w = (S.w + 1) & M;
+                }
+            }
+        }
+        if (own) { pureCarrier.reset(); std::copy(cw, cw + n, pureCarrier.wr); crossPost(v, 2, pureCarrier, L, R, n, own); }
+    }
+    ZTable pureCarrier{0};
+    // the PURE sample as a spectral source: its harmonic envelope at the current playhead
+    float pSc[KMAX + 2], pSi[KMAX + 2];
+    bool pureSpec(const Params& VP, Voice& v, XSrc& S, uint64_t& sig) {
+        const Pure& pc = VP.pure; const Sample* smp = sample(pc.sample); if (!smp) return false;
+        const double posN = pc.ph.mode == PH_RUN ? gpos[2][0] : v.pPos, pe = std::min(smp->F - 1.001, std::max(0.0, posN * (smp->len - 1) / H)); const int fi = int(std::floor(pe));
+        const double f0 = smp->f0[size_t(fi)] > 30 ? smp->f0[size_t(fi)] : 110, binHz = smp->sr / N; const Phases& PH = ZPH(); int K = 0;
+        for (int k = 1; k <= KMAX; k++) { const double b = k * f0 / binHz; if (b >= B - 2) break; const int bi = int(std::floor(b)); const double bt = b - bi; const size_t o = size_t(fi) * B + size_t(bi); const double e = smp->envT[o] + (smp->envT[o + 1] - smp->envT[o]) * bt; pSc[k] = float(e * PH.c[k]); pSi[k] = float(e * PH.s[k]); K = k; }
+        S = {pSc, pSi, K, f0}; sig = fnv(fnv(555, pc.sample), fi); return true;
+    }
     void crossOrder(const Params& VP, int* o) {
         o[0] = 0; o[1] = 1;
         auto laneSrc = [](const XLane& X, int a) { return X.src != 0 ? X.src - 1 : (a == 0 ? 1 : 0); };   // 0 osc1 1 osc2 2 pure 3 sub 4 noise
@@ -611,17 +712,17 @@ private:
             if (from == s) continue;
             const bool fromOn = from == 0 ? VP.osc1.on : from == 1 ? VP.osc2.on : from == 2 ? VP.pure.on : from == 3 ? VP.sub.on : VP.noise.on;
             if (!fromOn) { if (X.src == 0) { if (!VP.pure.on) continue; from = 2; } else continue; }
-            if (from == 2) continue;   // PURE as a cross source: sampler port
             const double a = clamp01(X.a), b = clamp01(X.b); const bool osrc = from < 2;
-            const float* sbuf = done[from] ? xbuf[from] : v.xprev[from];
+            const float* sbuf = from == 2 ? (VP.pure.ph.mode == PH_RUN ? gpPrev : v.xprev[2]) : done[from] ? xbuf[from] : v.xprev[from];
             if (isXSpec(X.type)) {
                 XSrc S; uint64_t sig = 0;
-                if (!osrc) { auxSpec(VP, v, from, n, S, sig); }
+                if (from == 2) { if (!pureSpec(VP, v, S, sig)) continue; }
+                else if (!osrc) { auxSpec(VP, v, from, n, S, sig); }
                 else { const ZTable& t = *v.osc[from]; if (!t.hK) continue; S.cr = t.hcr; S.ci = t.hci; S.K = t.hK; S.f = t.hf; sig = fnv(t.key, std::round(t.hf)); }
                 xspecOps[nspec++] = {X.type, a, b, S};
                 key = fnv(key, X.type); key = fnv(key, std::round(a * 200)); key = fnv(key, std::round(b * 200)); key ^= sig; key *= 1099511628211ULL;
             } else if (X.type == X_FM) {
-                const double fS = from == 3 ? v.subHz : from == 4 ? 4000 : baseHz * std::pow(2, oscSemis(VP, pt->P, from, v.pitch) / 12);
+                const double fS = from == 2 ? 1500 : from == 3 ? v.subHz : from == 4 ? 4000 : baseHz * std::pow(2, oscSemis(VP, pt->P, from, v.pitch) / 12);
                 double d = a * a * 1.2 * std::min(1.0, std::sqrt(500 / std::max(20.0, freq)));
                 const double resMax = 0.3 * sr; if ((TWO_PI * d + 1) * fS > resMax) d = std::max(0.0, (resMax / fS - 1) / TWO_PI);
                 double rm = 0; for (int i = 0; i < n; i++) rm += double(sbuf[i]) * sbuf[i]; const double nrm = 1 / (std::sqrt(rm / n) * 1.414 + 1e-4);
@@ -734,6 +835,7 @@ private:
         Status& S = status; const Patch& T = *pt;
         S.voices = activeVoices(); S.load = load; S.gr = grHold; grHold = 1;
         for (int k = 0; k < 6; k++) S.meter[k] = mtr[k];
+        led[0] |= sled.smooth; led[1] |= sled.alias; led[2] |= sled.trans; sled = Led();
         for (int k = 0; k < 5; k++) S.led[k] = led[k];
         for (int b = 0; b < 3; b++) { S.comp[b][0] = comp.mIn[b]; S.comp[b][1] = comp.mOut[b]; S.comp[b][2] = comp.mGr[b]; }
         S.bass[0] = bassNote; S.bass[1] = bassDb; S.bass[2] = bassAdd;

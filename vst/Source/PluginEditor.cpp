@@ -39,7 +39,7 @@ ZorpEditor::~ZorpEditor() { stopTimer(); proc.editorOpen = false; }
 std::optional<WebBrowserComponent::Resource> ZorpEditor::serve(const String& url) {
     const auto path = url.fromFirstOccurrenceOf(WebBrowserComponent::getResourceProviderRoot(), false, false).upToFirstOccurrenceOf("?", false, false);
     if (path.isEmpty() || path == "/" || path == "index.html" || path == "/index.html") {
-        std::vector<std::byte> data(size_t(BinaryData::zorp_plugin_htmlSize));
+        std::vector<std::byte> data(static_cast<size_t>(BinaryData::zorp_plugin_htmlSize));
         std::memcpy(data.data(), BinaryData::zorp_plugin_html, data.size());
         return WebBrowserComponent::Resource{std::move(data), "text/html; charset=utf-8"};
     }

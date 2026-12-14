@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <map>
 #include <memory>
 #include <string>
@@ -34,7 +35,7 @@ struct JVal {
     // path lookup "osc1.ph.offset"
     const JVal& at(const std::string& path) const {
         const JVal* v = this; size_t p = 0;
-        while (p <= path.size()) { size_t q = path.find('.', p); if (q == std::string::npos) q = path.size(); v = &(*v)[path.substr(p, q - p)]; if (v->isNull()) return none(); p = q + 1; }
+        while (p <= path.size()) { size_t q = path.find('.', p); if (q == std::string::npos) q = path.size(); const std::string k = path.substr(p, q - p); v = v->isArr() && !k.empty() && std::isdigit((unsigned char)k[0]) ? &(*v)[size_t(std::stoul(k))] : &(*v)[k]; if (v->isNull()) return none(); p = q + 1; }
         return *v;
     }
 

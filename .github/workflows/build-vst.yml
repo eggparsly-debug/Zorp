@@ -15,7 +15,7 @@ jobs:
         run: |
           cmake -S vst/tests -B build-tests
           cmake --build build-tests --config Release
-          ./build-tests/Release/render_test.exe
+          ./build-tests/Release/engine_test.exe vst/tests
       - name: WebView2 SDK (static loader for the editor)
         shell: pwsh
         run: nuget install Microsoft.Web.WebView2 -Version 1.0.1901.177 -OutputDirectory "$env:RUNNER_TEMP\wv2"

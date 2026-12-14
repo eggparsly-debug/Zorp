@@ -1149,10 +1149,11 @@ function zHostInit() {
   engineKind = 'plugin';
   be.addEventListener('status', d => onStatus(Object.assign(ZST_DEF(), d)));
   be.addEventListener('midi', d => { for (const m of d) midiMsg(m[0], m[1], m[2], true); });
+  be.addEventListener('macro', d => { if (P.macros && P.macros[d.i]) { P.macros[d.i].v = d.v; refresh(); send(); } });   // host automation
   be.addEventListener('state', d => {
     if (d.sr > 0 && d.sr !== ctx.sampleRate) { ctx.sampleRate = d.sr; dec = null; }
     if (d.cards) { for (const id in d.cards) if (!CARDSTORE[id]) CARDSTORE[id] = d.cards[id]; saveCardStore(); }
-    sendCards(); node.port.postMessage({ type: 'mwcc', cc: mwCC }); node.port.postMessage({ type: 'ccmap', map: ccMap, take: ccTake.on });
+    sendCards(); node.port.postMessage({ type: 'mwcc', cc: mwCC }); node.port.postMessage(ccMsg());
     if (d.params && d.params.osc1) { hist.mute = true; applyP(d.params, { quiet: true }); hist.mute = false; histPush(); }
     else node.port.postMessage({ type: 'params', params: P });
     for (const k of ['osc1', 'osc2']) if (P[k].on && P[k].mode === 'sample') ensureSample(P[k].sample);
@@ -3311,7 +3312,8 @@ function setMwCC(c) {
   toast(`mod wheel ← CC ${c}${CCNAMES[c] ? ' (' + CCNAMES[c] + ')' : ''}${was ? ' · ' + pathLabel(was) + ' released it' : ''}`, 2200);
 }
 try { ccMap = JSON.parse(localStorage.getItem('zorp.cc') || '{}'); Object.assign(ccTake, JSON.parse(localStorage.getItem('zorp.cctake') || '{}')); } catch (e) { }
-const saveCC = () => { try { localStorage.setItem('zorp.cc', JSON.stringify(ccMap)); localStorage.setItem('zorp.cctake', JSON.stringify(ccTake)); } catch (e) { } if (node) node.port.postMessage({ type: 'ccmap', map: ccMap, take: ccTake.on }); };
+const saveCC = () => { try { localStorage.setItem('zorp.cc', JSON.stringify(ccMap)); localStorage.setItem('zorp.cctake', JSON.stringify(ccTake)); } catch (e) { } if (node) node.port.postMessage(ccMsg()); };
+const ccMsg = () => { const specs = {}; for (const c in ccMap) if (MODSPEC[ccMap[c]]) specs[c] = MODSPEC[ccMap[c]]; return { type: 'ccmap', map: ccMap, specs, take: ccTake.on }; };
 const ccOf = path => { for (const c in ccMap) if (ccMap[c] === path) return +c; return null; };
 function ccIn(cc, val) {
   if (ccLearn && cc === mwCC) { toast(`CC ${cc} is the mod wheel — move another control, or change the wheel's CC in its menu`, 2600); return true; }

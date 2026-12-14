@@ -30,10 +30,11 @@ ZorpEditor::ZorpEditor(ZorpProcessor& p) : AudioProcessorEditor(&p), proc(p), we
     setSize(1280, 860);
     seenState = proc.stateVersion.load();
     web.goToURL(WebBrowserComponent::getResourceProviderRoot());
+    proc.editorOpen = true;
     startTimerHz(30);
 }
 
-ZorpEditor::~ZorpEditor() { stopTimer(); }
+ZorpEditor::~ZorpEditor() { stopTimer(); proc.editorOpen = false; }
 
 std::optional<WebBrowserComponent::Resource> ZorpEditor::serve(const String& url) {
     const auto path = url.fromFirstOccurrenceOf(WebBrowserComponent::getResourceProviderRoot(), false, false).upToFirstOccurrenceOf("?", false, false);
@@ -57,14 +58,32 @@ void ZorpEditor::timerCallback() {
         for (int i = 0; i < n; i++) { Array<var> e; e.add(int(mb[size_t(i)][0])); e.add(int(mb[size_t(i)][1])); e.add(int(mb[size_t(i)][2])); list.add(var(e)); }
         web.emitEventIfBrowserIsVisible("midi", var(list));
     }
-    auto* st = new DynamicObject();
-    auto& S = proc.status;
-    const float pk = S.peak.exchange(0.f);
-    st->setProperty("voices", S.voices.load());
-    st->setProperty("load", S.load.load());
-    st->setProperty("gr", S.gr.load());
-    auto* meter = new DynamicObject(); meter->setProperty("out", pk * 2); st->setProperty("meter", var(meter));
-    auto* led = new DynamicObject(); led->setProperty("level", S.gr.load() < 0.98f ? 1 : 0); st->setProperty("led", var(led));
+    // macros moved by host automation → the page's knobs
+    if (const uint32_t md = proc.macroDirty.exchange(0)) for (int i = 0; i < 4; i++) if (md & (1u << i)) {
+        auto* o = new DynamicObject(); o->setProperty("i", i); o->setProperty("v", proc.macroValue(i)); web.emitEventIfBrowserIsVisible("macro", var(o));
+    }
+    proc.collectGarbage();
+    zc::Status S; bool got = false; for (int t = 0; t < 4 && !(got = proc.readStatus(S)); t++) {}
+    if (!got) return;
+    auto arr = [](const double* v, int n) { Array<var> a; for (int i = 0; i < n; i++) a.add(v[i]); return var(a); };
+    auto obj = [] { return new DynamicObject(); };
+    static const char* SRCN[] = {"osc1", "osc2", "pure"};
+    static const char* SLOT[] = {"env2", "env3", "lfo1", "lfo2", "lfo3"};
+    static const char* MOD[] = {"env1", "env2", "env3", "lfo1", "lfo2", "lfo3", "m1", "m2", "m3", "m4", "vel", "key", "mw", "pb"};
+    auto* st = obj();
+    st->setProperty("voices", S.voices); st->setProperty("load", S.load); st->setProperty("gr", S.gr);
+    { auto* m = obj(); static const char* MN[] = {"osc1", "osc2", "pure", "sub", "noise", "out"}; for (int k = 0; k < 6; k++) m->setProperty(MN[k], S.meter[k]); st->setProperty("meter", var(m)); }
+    { auto* l = obj(); static const char* LN[] = {"smooth", "alias", "trans", "level", "voices"}; for (int k = 0; k < 5; k++) l->setProperty(LN[k], S.led[k]); st->setProperty("led", var(l)); }
+    { Array<var> c; for (int b = 0; b < 3; b++) c.add(arr(S.comp[b], 3)); st->setProperty("comp", var(c)); }
+    { auto* b = obj(); b->setProperty("note", S.bass[0]); b->setProperty("db", S.bass[1]); b->setProperty("add", S.bass[2]); st->setProperty("bass", var(b)); }
+    { auto* ph = obj(); auto* po = obj(); for (int s = 0; s < 3; s++) { ph->setProperty(SRCN[s], arr(S.phx[s], S.nphx[s])); po->setProperty(SRCN[s], arr(S.pos[s], S.npos[s])); } st->setProperty("phx", var(ph)); st->setProperty("pos", var(po)); }
+    { Array<var> e; for (int i = 0; i < S.nAct; i++) e.add(arr(S.env[i], 3)); st->setProperty("env", var(e)); }
+    { auto* lv = obj(); for (int k = 0; k < 14; k++) if (S.liveHas[k]) lv->setProperty(MOD[k], S.live[k]); st->setProperty("live", var(lv)); }
+    { auto* lp = obj(); auto* me = obj(); for (int sl = 0; sl < 5; sl++) {
+        if (S.lfoOn[sl]) lp->setProperty(SLOT[sl], arr(S.lfoPh[sl], S.nlfo[sl]));
+        if (S.menvOn[sl]) { Array<var> v; for (int i = 0; i < S.nmenv[sl]; i++) v.add(arr(S.menv[sl][i], 3)); me->setProperty(SLOT[sl], var(v)); } }
+      st->setProperty("lfoPh", var(lp)); st->setProperty("menv", var(me)); }
+    { Array<var> sn; for (int i = 0; i < S.nAct; i++) sn.add(arr(S.snd[i], S.nsnd[i])); st->setProperty("snd", var(sn)); }
     web.emitEventIfBrowserIsVisible("status", var(st));
 }
 

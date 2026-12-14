@@ -2,11 +2,11 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
 #include <array>
-#include "dsp/ZorpDSP.h"
+#include "dsp/ZEngine.h"
 
 // The Zorp plugin. The editor is the prototype's own page (in a web view); it sends the same messages it sends the
-// browser engine ('params', 'noteOn', 'mw' …) and gets 'status' back. The patch tree the page sends is the plugin's
-// state, so a Cakewalk project reopens exactly as it was saved.
+// browser engine ('params', 'noteOn', 'mw' …) and gets 'status' back. The C++ engine is a port of engine.js and reads
+// the same patch tree, which is also the plugin's saved state.
 class ZorpProcessor : public juce::AudioProcessor {
 public:
     ZorpProcessor();
@@ -23,7 +23,7 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 2.0; }
+    double getTailLengthSeconds() const override { return 3.0; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -36,38 +36,44 @@ public:
 
     // ---- page ↔ plugin (message thread) ----
     void handleUiMessage(const juce::var& m);
-    juce::var stateForUi();                       // reply to the page's 'hello'
-    std::atomic<int> stateVersion{0};             // bumps when the host loads a state (the editor re-sends it to the page)
+    juce::var stateForUi();
+    std::atomic<int> stateVersion{0};
+    std::atomic<bool> editorOpen{false};
+    std::atomic<double> hostSr{48000};
 
     // ---- audio → page ----
-    struct Status { std::atomic<float> load{0}, peak{0}, gr{1}; std::atomic<int> voices{0}; std::atomic<double> sr{48000}; } status;
+    bool readStatus(zc::Status& s) const { return engine->readStatus(s); }
     int readMidiForUi(std::array<uint8_t, 3>* dst, int max);
+    std::atomic<uint32_t> macroDirty{0};   // bit i: the host moved macro i (the editor tells the page)
+    float macroValue(int i) const { return macros[size_t(i)]->get(); }
+    void collectGarbage();
 
 private:
-    void publishPatch(const std::string& json);   // parse → engine parameters (message thread) → swapped in by the audio thread
+    void publish();                 // parse the latest patch + cards → a Patch for the audio thread
     void pushCmd(int type, int a, float v);
+    void applyHostMacros(zc::Patch& p);
+    void applyCcMap(const juce::var& m);
 
-    zorp::Engine engine;
+    std::unique_ptr<zc::Engine> engine;
     std::vector<float> scratchR;
+    std::array<juce::AudioParameterFloat*, 4> macros{};
+    std::array<float, 4> lastMacro{{-1, -1, -1, -1}};
 
-    // patch handover: message thread makes a Params, the audio thread takes it; old ones are freed off the audio thread
-    std::atomic<zorp::Params*> incoming{nullptr};
-    std::array<std::atomic<zorp::Params*>, 8> trash{};
-    void sweepTrash();
+    std::atomic<zc::Patch*> incoming{nullptr};
 
-    // page → audio commands (single producer: message thread)
     struct Cmd { int type, a; float v; };
-    enum { cNoteOn = 1, cNoteOff, cMw, cPb, cPanic };
+    enum { cNoteOn = 1, cNoteOff, cMw, cPb, cPanic, cResetRun };
     juce::AbstractFifo cmdFifo{512}; std::array<Cmd, 512> cmdBuf{};
-    // audio → page MIDI (single producer: audio thread)
     juce::AbstractFifo midiFifo{1024}; std::array<std::array<uint8_t, 3>, 1024> midiBuf{};
 
     std::atomic<int> mwCC{1};
-    float mwVal = 0;   // audio thread
+    // CC-mapped knobs keep working with the editor closed: path offset + knob range per CC
+    struct CCMap { int64_t off = -1; zc::Spec spec; };
+    juce::SpinLock ccLock; std::array<CCMap, 128> ccm{};
 
-    // saved state (message thread)
     juce::CriticalSection stateLock;
     std::string patchJson, cardsJson = "{}", ccMapJson = "{}";
+    int loadHot = 0; double busy = 0; int busyBlocks = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ZorpProcessor)
 };

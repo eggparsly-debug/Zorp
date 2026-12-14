@@ -10,7 +10,7 @@ There's also a **Zorp-Standalone-Windows** `.exe` for quick tests outside Cakewa
 
 ## Build it yourself
 ```
-cmake -S vst -B build -G "Visual Studio 17 2022" -A x64
+cmake -S vst -B build -A x64     # uses your newest Visual Studio
 cmake --build build --config Release
 ```
 JUCE 8 is downloaded automatically when CMake configures the project.

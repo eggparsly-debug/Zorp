@@ -17,7 +17,7 @@ jobs:
           cmake --build build-tests --config Release
           ./build-tests/Release/render_test.exe
       - name: Configure
-        run: cmake -S vst -B build -G "Visual Studio 17 2022" -A x64
+        run: cmake -S vst -B build -A x64
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Upload VST3
